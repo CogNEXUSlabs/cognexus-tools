@@ -139,32 +139,65 @@ def _events_path() -> Path:
     return root / "prompt_defense_events.jsonl"
 
 
-# Secrets in ``key=value`` / ``key: value`` form under the key names below;
-# the separator is kept so the key stays readable.
+# Secrets in ``key=value`` / ``key: value`` form, including a JSON member
+# whose closing quote sits between the name and the colon. A quoted value
+# is taken whole. The separator is kept so the key stays readable.
+# Kept equal to ``security.prompt_defense_events`` (test_sdk_preview_parity).
 _SECRET_RE = re.compile(
-    r"((?:api[_-]?key|secret|token|password|passwd|bearer|authorization)\s*[=:]\s*)\S{8,}",
+    r"((?:api[_-]?key|secret|token|password|passwd|bearer|authorization)"
+    r"\s*[\"']?\s*[=:]\s*)"
+    r"(?:\"[^\"]{8,}\"|'[^']{8,}'|\S{8,})",
+    re.IGNORECASE,
+)
+# ``Authorization: Bearer <token>``: the word Bearer is shorter than the
+# value the pattern above requires, so the token is masked on its own.
+_BEARER_RE = re.compile(
+    r"((?:authorization\s*:\s*)?bearer\s+)\S{8,}",
     re.IGNORECASE,
 )
 # Redaction runs over this many collapsed characters before the cut, so a
 # value that starts just before the preview boundary is still recognised.
 _PREVIEW_SCAN_WINDOW = 512
+# How far past that window a value already started may run. Past this, the
+# slice ends at the last space before the window.
+_PREVIEW_VALUE_TAIL = 48
+
+
+def _preview_head(one_line: str, max_len: int) -> str:
+    """The slice redaction runs over. See ``prompt_defense_events._preview_head``."""
+    window = max(max_len, _PREVIEW_SCAN_WINDOW)
+    if len(one_line) <= window:
+        return one_line
+    end = window
+    limit = min(len(one_line), window + _PREVIEW_VALUE_TAIL)
+    while end < limit and one_line[end] != " ":
+        end += 1
+    if end < len(one_line) and one_line[end] != " ":
+        cut = one_line.rfind(" ", 0, window)
+        if cut > 0:
+            return one_line[:cut]
+        return one_line[:window]
+    return one_line[:end]
 
 
 def _redact_preview(text: str, max_len: int = 96) -> str:
     """A short, redacted preview of user text for the audit trail.
 
     Whitespace-collapsed, with the checksum-validated identifiers (SSN,
-    card, IBAN, NINO) and ``key=value`` secrets replaced by markers, then cut
-    to *max_len*. The masking runs before the cut, over a window wider than
-    the preview, so a value that starts just before the cut is still
-    recognised. Text holding none of those is previewed as written.
+    card, IBAN, NINO), ``key=value`` secrets, a JSON member of the same
+    names, and a bearer token replaced by markers, then cut to *max_len*.
+    The masking runs before the cut, over a window wider than the preview
+    and not ending inside a value, so a value that starts just before the
+    cut is still recognised. Text holding none of those is previewed as
+    written.
     """
     # An unpaired surrogate would make the JSONL line unwritable as UTF-8.
     one_line = replace_unpaired_surrogates(" ".join((text or "").split()))
     truncated = len(one_line) > max_len
-    head = one_line[: max(max_len, _PREVIEW_SCAN_WINDOW)]
+    head = _preview_head(one_line, max_len)
     head, _counts = redact_text(head)
     head = _SECRET_RE.sub(lambda m: m.group(1) + "[REDACTED]", head)
+    head = _BEARER_RE.sub(lambda m: m.group(1) + "[REDACTED]", head)
     if len(head) > max_len:
         head = head[:max_len]
         truncated = True

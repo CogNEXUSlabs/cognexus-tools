@@ -127,7 +127,9 @@ class _Docker:
     ``gateway`` and ``init``), Docker, cosign and the openshell CLI, and an
     engine to redeem at."""
 
-    def __init__(self, tmp_path: Path, *, env: str | None = "IMAGE_TAG=0.1.3\n"):
+    def __init__(self, tmp_path: Path, *, env: str | None = "IMAGE_TAG=0.1.3\n",
+                 image: str = "ghcr.io/nvidia/openshell/gateway:0.1.3"):
+        self.image = image             # what the compose file names for the gateway
         self.home = tmp_path / "home"
         self.root = tmp_path / "root"
         self.root.mkdir()
@@ -231,7 +233,7 @@ class _Docker:
             self.unanswered = self.starting_calls
         self.containers[service] = {
             "Id": f"c{self.serial:03d}", "Image": GATEWAY_IMAGE_ID,
-            "Config": {"Image": "ghcr.io/nvidia/openshell/gateway:0.1.3",
+            "Config": {"Image": self.image,
                        "User": self.user, "Env": env, "Labels": labels},
             "Mounts": mounts, "State": {"Status": status}, "RestartCount": 0}
 
@@ -508,6 +510,52 @@ def test_the_compose_gateway_is_found_by_its_image_and_its_config_mount(docker):
     assert shape.paths.gateway_env == docker.env
     # The socket as both containers see it.
     assert shape.paths.socket.as_posix() == "/run/artzain/openshell.sock"
+
+
+@pytest.mark.parametrize("image", [
+    # OpenShell 0.1.10's deploy/docker/docker-compose.yml, with IMAGE_TAG
+    # unset, and set to a tag, to a tag and a digest, and to a digest.
+    "quay.io/ai-openshell/gateway:latest",
+    "quay.io/ai-openshell/gateway:0.1.10",
+    "quay.io/ai-openshell/gateway:0.1.10@sha256:" + "ab" * 32,
+    "quay.io/ai-openshell/gateway@sha256:" + "ab" * 32,
+    "quay.io/ai-openshell/gateway",
+    # Releases to 0.1.9, on GitHub's registry.
+    "ghcr.io/nvidia/openshell/gateway:0.1.9",
+    "ghcr.io/nvidia/openshell/gateway@sha256:" + "ab" * 32,
+    "ghcr.io/nvidia/openshell/gateway",
+])
+def test_the_gateway_is_found_under_either_registry_openshell_publishes_it_to(tmp_path, image):
+    """From 0.1.10 the gateway's image is on Quay; before, on GitHub's
+    registry. Each release is on one of the two only."""
+    docker = _Docker(tmp_path, image=image)
+    shape = connect.detect(docker.host())
+    assert shape.kind == connect.SHAPE_COMPOSE
+    assert (shape.project.name, shape.project.service) == ("openshell", "gateway")
+    assert shape.paths.gateway_toml == docker.toml
+
+
+@pytest.mark.parametrize("image", [
+    "quay.io/ai-openshell/gateway-proxy:0.1.10",
+    "quay.io/ai-openshell/gatewayx",
+    "quay.io/ai-openshell/supervisor:0.1.10",
+    "quay.io/someone-else/gateway:0.1.10",
+    "quay.io/ai-openshell/gateway/extra:0.1.10",
+    "example.com/quay.io/ai-openshell/gateway:0.1.10",
+    "ghcr.io/nvidia/openshell/gateway-proxy:0.1.9",
+    "ghcr.io/nvidia/openshell/supervisor:0.1.9",
+    "docker.io/library/gateway:0.1.10",
+])
+def test_a_container_of_another_image_is_not_the_gateway(tmp_path, image):
+    docker = _Docker(tmp_path, image=image)
+    assert compose.find(docker.host(), docker.ours) is None
+
+
+def test_up_binds_a_gateway_that_runs_from_quay(tmp_path):
+    docker = _Docker(tmp_path, image="quay.io/ai-openshell/gateway:0.1.10")
+    record, _said = _up(docker)
+    assert record["connected"] and docker.bound
+    assert docker.containers["gateway"]["Config"]["Image"] == "quay.io/ai-openshell/gateway:0.1.10"
 
 
 def test_a_deb_gateway_on_the_same_host_is_still_bound_as_the_deb_one(docker):

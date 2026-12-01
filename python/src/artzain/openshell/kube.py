@@ -1,8 +1,11 @@
 """NVIDIA's OpenShell chart on Kubernetes, as ``artzain connect openshell
 --kubernetes`` binds it.
 
-NVIDIA publishes the gateway's Helm chart at :data:`CHART` (its ``name`` is
-``helm-chart``; its pods are labelled ``app.kubernetes.io/name=openshell``).
+The gateway's Helm chart is published at :data:`CHART` from OpenShell 0.1.10
+(its ``name`` is ``openshell``), and at :data:`CHART_TO_0_1_9` before (its
+``name`` is ``helm-chart``): :func:`published` says which of the two has a
+release. Under either name its pods are labelled
+``app.kubernetes.io/name=openshell`` (the chart's ``nameOverride``).
 The chart (0.1.3 on) carries what binding needs in its values but one thing:
 
 * ``gatewayConfig`` renders into the gateway's ``gateway.toml``. Table names
@@ -42,11 +45,19 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-#: NVIDIA's chart, as published, and what Helm records as its name.
-CHART = "oci://ghcr.io/nvidia/openshell/helm-chart"
-CHART_NAME = "helm-chart"
+#: NVIDIA's chart, as published, and what Helm records as its name: from
+#: OpenShell 0.1.10 on Quay, as ``openshell``; to 0.1.9 on GitHub's registry,
+#: as ``helm-chart``. Each release is at one of the two only (0.1.10 is not
+#: on GitHub's registry, nor 0.1.9 on Quay), so a release's own version says
+#: where ``helm upgrade`` pulls its chart from: :func:`published`.
+CHART = "oci://quay.io/ai-openshell/charts/openshell"
+CHART_NAME = "openshell"
+CHART_TO_0_1_9 = "oci://ghcr.io/nvidia/openshell/helm-chart"
+CHART_NAME_TO_0_1_9 = "helm-chart"
+#: The first release published at :data:`CHART`.
+CHART_MOVED = (0, 1, 10)
 #: The chart's pods, and its gateway container.
 NAME_LABEL = "app.kubernetes.io/name"
 NAME = "openshell"
@@ -95,6 +106,16 @@ def _refused(message: str) -> Exception:
     from artzain.openshell.connect import ConnectError
 
     return ConnectError(message)
+
+
+def published(version: str) -> Tuple[str, str]:
+    """Where the chart of OpenShell release *version* is published, and the
+    name Helm records for it: ``(location, name)``."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version or ""):
+        raise _refused(f"{version!r} is not a release of the OpenShell chart")
+    if tuple(int(part) for part in version.split(".")) >= CHART_MOVED:
+        return CHART, CHART_NAME
+    return CHART_TO_0_1_9, CHART_NAME_TO_0_1_9
 
 
 def endpoint(port: int) -> str:
@@ -592,13 +613,22 @@ def find(host: Any, target: Target) -> Release:
     meta = _json(_helm(host, target, "get", "metadata", target.release, "-o", "json"),
                  f"helm get metadata {target.release} (in {target.namespace}, context "
                  f"{target.context})")
-    if not isinstance(meta, dict) or meta.get("chart") != CHART_NAME:
-        raise _refused(f"release {target.release} runs the chart "
-                       f"{(meta or {}).get('chart')!r}, not NVIDIA's OpenShell chart ({CHART})")
+    name = meta.get("chart") if isinstance(meta, dict) else None
+    if name not in (CHART_NAME, CHART_NAME_TO_0_1_9):
+        raise _refused(f"release {target.release} runs the chart {name!r}, not NVIDIA's "
+                       f"OpenShell chart ({CHART} from 0.1.10, {CHART_TO_0_1_9} before)")
     chart_version = str(meta.get("version") or "")
     openshell_version = str(meta.get("appVersion") or "").lstrip("v")
     if not (_SEMVER.fullmatch(chart_version) and _SEMVER.fullmatch(openshell_version)):
         raise _refused(f"release {target.release} does not say its chart and OpenShell versions")
+    # helm upgrade pulls the chart from where that version is published: a
+    # release under the name that version never had came from elsewhere, and
+    # the upgrade would put another chart in its place.
+    location, as_published = published(chart_version)
+    if name != as_published:
+        raise _refused(f"release {target.release} runs the chart {name!r} at {chart_version}, "
+                       f"which is not NVIDIA's OpenShell chart: that release of it is "
+                       f"{as_published!r}, at {location}")
     found = _json(_kubectl(host, target, "get", "statefulsets,deployments", "-l",
                            selector(target.release), "-o", "json"), "kubectl get statefulsets")
     items = (found or {}).get("items") or []
@@ -742,8 +772,8 @@ def _apply_secret(host: Any, target: Target, fullname: str, settings: Mapping[st
 def _helm_upgrade(host: Any, release: Release, values: Mapping[str, Any], *,
                   render: Optional[Render] = None) -> None:
     """``helm upgrade`` the release to *values* (the whole of them), from
-    NVIDIA's chart at the version it runs, with the post-renderer when a
-    *render* says what to add."""
+    NVIDIA's chart at the version it runs, pulled from where that version is
+    published, with the post-renderer when a *render* says what to add."""
     import tempfile
     from pathlib import Path
 
@@ -751,11 +781,12 @@ def _helm_upgrade(host: Any, release: Release, values: Mapping[str, Any], *,
     from artzain.openshell.connect import layout
 
     target = release.target
+    location, _name = published(release.chart_version)
     folder = private_dir(layout(host).state_dir)
     with tempfile.TemporaryDirectory(prefix="kube-", dir=folder) as where:
         file = Path(where) / "values.json"
         write_private(file, json.dumps(values, indent=1).encode("utf-8"))
-        args = ["upgrade", target.release, CHART, "--version", release.chart_version,
+        args = ["upgrade", target.release, location, "--version", release.chart_version,
                 "--reset-values", "--values", str(file), "--timeout", "10m"]
         if render is not None:
             args += helm_args(host.executable, render)
@@ -1323,7 +1354,8 @@ def render_stdio(render: Render, stdin: Any, stdout: Any) -> None:
     stdout.write(post_render(stdin.read(), render, run))
 
 
-__all__ = ["CA_BUNDLE", "CA_KEY", "CHART", "CHART_NAME", "CLI", "InSidecar", "Release", "Render", "SIDECAR", "SOCKET",
+__all__ = ["CA_BUNDLE", "CA_KEY", "CHART", "CHART_NAME", "CHART_NAME_TO_0_1_9", "CHART_TO_0_1_9",
+           "CLI", "InSidecar", "Release", "Render", "SIDECAR", "SOCKET", "published",
            "Target", "bound", "ca_bundle_text", "ca_configmap", "ca_manifest", "doctor", "endpoint", "find", "helm_args", "kustomization",
            "mtls_folder", "ours", "patch", "post_render", "record_path", "remove", "render_arguments",
            "render_of", "render_stdio",

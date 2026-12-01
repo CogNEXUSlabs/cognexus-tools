@@ -1,9 +1,10 @@
 """The Compose gateway shape of ``artzain connect openshell``.
 
 NVIDIA's ``deploy/docker/docker-compose.yml`` runs the gateway as a Compose
-service from ``ghcr.io/nvidia/openshell/gateway``, as root, with its
-``gateway.toml`` bind-mounted read-only from the project folder. ``up``
-binds such a gateway without editing the operator's compose files:
+service from OpenShell's gateway image (:data:`GATEWAY_IMAGES`: on Quay from
+0.1.10, on GitHub's registry before), as root, with its ``gateway.toml``
+bind-mounted read-only from the project folder. ``up`` binds such a gateway
+without editing the operator's compose files:
 
 * the sidecar runs as a second service of the same project, from the
   ArtzAIn sidecar image of this artzain release. cosign (pinned by SHA-256,
@@ -37,8 +38,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-#: NVIDIA's gateway image, under any tag or digest.
-GATEWAY_IMAGE = "ghcr.io/nvidia/openshell/gateway"
+#: OpenShell's gateway image, under any tag or digest. Releases from 0.1.10
+#: are published to Quay, and those to 0.1.9 to GitHub's registry: each
+#: release is at one of the two only, and a gateway from either is bound.
+GATEWAY_IMAGES = ("quay.io/ai-openshell/gateway", "ghcr.io/nvidia/openshell/gateway")
 #: The sidecar image the mirror publishes for each artzain release, and who
 #: signs it: the mirror's sidecar-image.yml at that release's tag.
 SIDECAR_IMAGE = "ghcr.io/cognexuslabs/artzain-openshell-sidecar"
@@ -188,7 +191,8 @@ def _status(container: Optional[Mapping[str, Any]]) -> str:
 
 def _is_gateway(container: Mapping[str, Any]) -> bool:
     image = str((container.get("Config") or {}).get("Image") or "")
-    return ((image == GATEWAY_IMAGE or image.startswith((GATEWAY_IMAGE + ":", GATEWAY_IMAGE + "@")))
+    return (any(image == name or image.startswith((name + ":", name + "@"))
+                for name in GATEWAY_IMAGES)
             and bool(_env(container).get("OPENSHELL_GATEWAY_CONFIG")))
 
 
@@ -602,6 +606,6 @@ def sets_compose_file(env_text: str) -> bool:
     return bool(_SETS_COMPOSE_FILE.search(env_text))
 
 
-__all__ = ["FILE", "GATEWAY_IMAGE", "Mount", "Project", "SERVICE", "SIDECAR_IMAGE", "SIGNER",
+__all__ = ["FILE", "GATEWAY_IMAGES", "Mount", "Project", "SERVICE", "SIDECAR_IMAGE", "SIGNER",
            "check", "config_hash", "containers", "find", "jwt", "operator_hash", "pinned",
            "preflight", "remove_sidecar", "render", "stays_up", "up", "verify_image", "version"]
