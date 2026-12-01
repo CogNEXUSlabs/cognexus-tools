@@ -618,25 +618,33 @@ def builtin_conduct_rules() -> list[ClientPolicyRule]:
 _CONDUCT_RULE_IDS = frozenset(r.rule_id for r in builtin_conduct_rules())
 
 
-def evaluate_conduct(
+def _policy_readings(text: str) -> tuple[str, ...]:
+    """The text as sent, then the normalised reading when it differs.
+
+    Normalised text has the invisible characters the injection scanner strips
+    removed, then stream-safe NFKC, so a compatibility form or a keyword split
+    by an invisible character is the plain text. ASCII has neither and is one
+    reading. The two readings share whatever screening budget the caller set.
+    """
+    if not text or text.isascii():
+        return (text,)
+    # Imported here: this module does not otherwise depend on the injection
+    # scanner, and the scanner does not import this module.
+    from artzain.prompt_injection import _INVISIBLE_CHARS_RE, _nfkc_for_scan
+
+    stripped = _INVISIBLE_CHARS_RE.sub("", text)
+    normalised = _nfkc_for_scan(stripped)
+    if normalised == text:
+        return (text,)
+    return (text, normalised)
+
+
+def _conduct_findings(
     text: str,
     *,
-    client_context: Optional[bool] = None,
+    client_context: Optional[bool],
 ) -> list[PolicyEnforcementFinding]:
-    """Detect profanity / abuse directed at clients (policy infraction).
-
-    Profanity is a client finding when the text names a client (a word such as
-    customer, client or account) or aims the abuse at the reader. A caller
-    that knows the client words in *text* name no client passes
-    ``client_context=False``, and the text then names none: a tool call's
-    argument names and tool name are part of its serialized text, and
-    :func:`artzain.tool_call_contract.conduct_client_context` is False when
-    they hold its only client words. ``None`` or ``True`` leave the text's own
-    client words to decide; the argument never adds a client the text does
-    not name.
-    """
-    if not text or not text.strip():
-        return []
+    """Conduct findings for one reading of *text*."""
     findings: list[PolicyEnforcementFinding] = []
     profane = bool(_CONDUCT_PROFANITY.search(text))
     client_ctx = client_context is not False and bool(_CLIENT_CONTEXT.search(text))
@@ -663,6 +671,41 @@ def evaluate_conduct(
                 summary="Insulting or demeaning language directed at a person.",
             )
         )
+    return findings
+
+
+def evaluate_conduct(
+    text: str,
+    *,
+    client_context: Optional[bool] = None,
+) -> list[PolicyEnforcementFinding]:
+    """Detect profanity / abuse directed at clients (policy infraction).
+
+    Profanity is a client finding when the text names a client (a word such as
+    customer, client or account) or aims the abuse at the reader. A caller
+    that knows the client words in *text* name no client passes
+    ``client_context=False``, and the text then names none: a tool call's
+    argument names and tool name are part of its serialized text, and
+    :func:`artzain.tool_call_contract.conduct_client_context` is False when
+    they hold its only client words. ``None`` or ``True`` leave the text's own
+    client words to decide; the argument never adds a client the text does
+    not name.
+
+    The text is read as sent and, when that differs, with invisible characters
+    removed and compatibility characters folded (:func:`_policy_readings`).
+    A finding is reported once, from the first reading that produced it.
+    """
+    if not text or not text.strip():
+        return []
+    findings = _conduct_findings(text, client_context=client_context)
+    seen = {f.rule_id for f in findings}
+    for reading in _policy_readings(text)[1:]:
+        if not reading or not reading.strip():
+            continue
+        for finding in _conduct_findings(reading, client_context=client_context):
+            if finding.rule_id not in seen:
+                findings.append(finding)
+                seen.add(finding.rule_id)
     return findings
 
 
@@ -1385,7 +1428,9 @@ class PolicyEnforcementEvaluator:
         *deadline* is a :func:`time.monotonic` reading by which the matching
         has to be done, for a caller screening one payload several ways to
         bound all of them together; without one, ``screening_budget_seconds``
-        is allowed from here. Reaching it raises
+        is allowed from here. The text is matched as sent and, when that
+        differs, on the normalised reading (:func:`_policy_readings`); both
+        use this same deadline. Reaching it raises
         :class:`PatternBudgetExceeded`.
 
         :raises PatternBudgetExceeded: if the matching does not finish in time.
@@ -1402,58 +1447,69 @@ class PolicyEnforcementEvaluator:
             )
         findings: list[PolicyEnforcementFinding] = []
         suppressed: list[PolicyEnforcementFinding] = []
-        # Found on the first match of a rule the approval escape applies to.
-        # For a JSON tool call as sent, markers live in the decoded-character
-        # text and ``escape_at`` maps a match index onto it.
-        markers: Optional[_ApprovalMarkers] = None
-        marker_text = text
-        escape_at: list[int] | None = None
-        if json_string_escapes and "\\" in text:
-            marker_text, escape_at = _json_string_escapes(text)
-        for rule in rules:
-            # A rule under a conduct rule's id is the caller's own rule and is
-            # reported under ``<id>/tenant``: the conduct finding is skipped
-            # when a finding with the same id is already reported, so under the
-            # shared id a weaker match here would stand in for it. The caller's
-            # rules and their ids are untouched; only this report renames.
-            rule_id = (
-                f"{rule.rule_id}/tenant"
-                if rule.rule_id in _CONDUCT_RULE_IDS
-                else rule.rule_id
-            )
-            escapable = (
-                self.config.require_approval_escape
-                and "approval" in rule.summary.lower()
-            )
-            for pat in rule.compiled_patterns():
-                m = self._search(pat, text, 0, deadline)
-                if m:
-                    marker = None
-                    if escapable:
-                        if markers is None:
-                            markers = _ApprovalMarkers(
-                                marker_text,
-                                self.config.approval_markers,
-                                max(0, int(self.config.approval_window_chars)),
+        # A rule reported from the text as sent is not reported again from
+        # the normalised reading, whether the first match was kept or
+        # suppressed by an approval marker. Identity, not rule_id: callers
+        # may hand several rules that share an id.
+        seen_rules: set[int] = set()
+        for reading in _policy_readings(text):
+            # Found on the first match of a rule the approval escape applies to.
+            # For a JSON tool call as sent, markers live in the decoded-character
+            # text and ``escape_at`` maps a match index onto it. Each reading
+            # builds its own: the normalised text is not the as-sent indexes.
+            markers: Optional[_ApprovalMarkers] = None
+            marker_text = reading
+            escape_at: list[int] | None = None
+            if json_string_escapes and "\\" in reading:
+                marker_text, escape_at = _json_string_escapes(reading)
+            for rule in rules:
+                # A rule under a conduct rule's id is the caller's own rule and is
+                # reported under ``<id>/tenant``: the conduct finding is skipped
+                # when a finding with the same id is already reported, so under the
+                # shared id a weaker match here would stand in for it. The caller's
+                # rules and their ids are untouched; only this report renames.
+                rule_id = (
+                    f"{rule.rule_id}/tenant"
+                    if rule.rule_id in _CONDUCT_RULE_IDS
+                    else rule.rule_id
+                )
+                if id(rule) in seen_rules:
+                    continue
+                escapable = (
+                    self.config.require_approval_escape
+                    and "approval" in rule.summary.lower()
+                )
+                for pat in rule.compiled_patterns():
+                    m = self._search(pat, reading, 0, deadline)
+                    if m:
+                        marker = None
+                        if escapable:
+                            if markers is None:
+                                markers = _ApprovalMarkers(
+                                    marker_text,
+                                    self.config.approval_markers,
+                                    max(0, int(self.config.approval_window_chars)),
+                                )
+                            marker = self._approval_marker(
+                                markers, pat, reading, m, escape_at, deadline
                             )
-                        marker = self._approval_marker(
-                            markers, pat, text, m, escape_at, deadline
+                        finding = PolicyEnforcementFinding(
+                            rule_id=rule_id,
+                            rule_title=rule.title,
+                            category=rule.category,
+                            severity=rule.severity,
+                            matched_pattern=pat.pattern[:120],
+                            summary=rule.summary,
                         )
-                    finding = PolicyEnforcementFinding(
-                        rule_id=rule_id,
-                        rule_title=rule.title,
-                        category=rule.category,
-                        severity=rule.severity,
-                        matched_pattern=pat.pattern[:120],
-                        summary=rule.summary,
-                    )
-                    if marker is not None:
-                        finding.suppressed_by_approval_marker = True
-                        finding.approval_marker = marker
-                        suppressed.append(finding)
-                        continue
-                    findings.append(finding)
-                    break
+                        seen_rules.add(id(rule))
+                        if marker is not None:
+                            finding.suppressed_by_approval_marker = True
+                            finding.approval_marker = marker
+                            suppressed.append(finding)
+                            continue
+                        findings.append(finding)
+                        break
+        # Conduct folds its own second reading. One call, on the text as sent.
         conduct = evaluate_conduct(text, client_context=client_context)
         if conduct:
             # No rule's finding carries a reserved id, so this skips only a

@@ -108,9 +108,17 @@ _GO_PSEUDOVERSION_RE = re.compile(
     r"\d{14}-[0-9a-fA-F]{12}(?:\+incompatible)?"
 )
 
-# ── IBAN candidates ── country code + 2 check digits + 11-30 alphanumerics;
-# confirmed with the mod-97 checksum before they count.
-_IBAN_CANDIDATE_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
+# ── IBAN candidates ── country code + 2 check digits + 11-30 alphanumerics,
+# compact or in the printed groups of four. Confirmed with the mod-97
+# checksum before they count. The grouped alternative requires the spaces,
+# so a long run of letters is still one linear compact match.
+_IBAN_CANDIDATE_RE = re.compile(
+    r"\b(?:"
+    r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}"
+    r"|"
+    r"[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,3})?"
+    r")\b"
+)
 
 # ── Email ── an address is what ``\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b``
 # matches. Searched for as that one pattern, a run of address characters with
@@ -224,8 +232,12 @@ def luhn_ok(digits: str) -> bool:
 
 
 def iban_ok(candidate: str) -> bool:
-    """Return True when *candidate* passes the ISO 13616 mod-97 check."""
-    s = candidate.strip().upper()
+    """Return True when *candidate* passes the ISO 13616 mod-97 check.
+
+    Spaces between the printed groups of four are removed first. The check
+    is on the compact form, as before.
+    """
+    s = candidate.replace(" ", "").strip().upper()
     if len(s) < 15 or len(s) > 34:
         return False
     rearranged = s[4:] + s[:4]

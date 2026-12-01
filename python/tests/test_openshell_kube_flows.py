@@ -52,6 +52,11 @@ IMAGE = "ghcr.io/cognexuslabs/artzain-openshell-sidecar@sha256:" + "cd" * 32
 PYTHON = "/home/op/.local/share/artzain/openshell/venv/bin/python"
 REPORTED = {"reporting": True, "heartbeat": "ok", "inventory": "ok", "sandboxes": 0,
             "partial": False}
+#: Where OpenShell publishes its chart, read from the two registries on 30
+#: November 2026: releases to 0.1.9 as ``helm-chart`` on GitHub's registry,
+#: 0.1.10 and later as ``openshell`` on Quay. Each release is at one only.
+CHART_TO_0_1_9 = "oci://ghcr.io/nvidia/openshell/helm-chart"
+CHART_FROM_0_1_10 = "oci://quay.io/ai-openshell/charts/openshell"
 
 
 def _done(code=0, out="", err=""):
@@ -72,10 +77,13 @@ class _Cluster:
     and helm reach it, and an engine."""
 
     def __init__(self, tmp_path: Path, *, values=None, chart="helm-chart", uid=1000,
-                 workloads=1, app_version="0.1.3"):
+                 workloads=1, app_version="0.1.3", chart_version="0.1.3",
+                 published=CHART_TO_0_1_9):
         self.home = tmp_path / "home"
         self.home.mkdir()
         self.chart, self.app_version, self.uid = chart, app_version, uid
+        # The chart's version, and the one place the registries have it.
+        self.chart_version, self.published = chart_version, published
         self.workloads = workloads
         self.values = copy.deepcopy(values or {})
         self.pod_values = copy.deepcopy(self.values)  # what the pod started with
@@ -215,7 +223,8 @@ class _Cluster:
         if args[:2] == ["get", "metadata"]:
             if args[2] != "os":
                 return _done(1, "", "Error: release: not found")
-            return _done(0, json.dumps({"name": "os", "chart": self.chart, "version": "0.1.3",
+            return _done(0, json.dumps({"name": "os", "chart": self.chart,
+                                        "version": self.chart_version,
                                         "appVersion": self.app_version, "namespace": "openshell",
                                         "status": "deployed"}))
         if args[:2] == ["get", "values"]:
@@ -224,7 +233,8 @@ class _Cluster:
                     "clientTlsSecretName": "openshell-client-tls"}}, **self.values}))
             return _done(0, json.dumps(self.values) if self.values else "null")
         if args[0] == "upgrade":
-            assert args[1:5] == ["os", kube.CHART, "--version", "0.1.3"], args
+            # The registry that has this version of the chart, and no other.
+            assert args[1:5] == ["os", self.published, "--version", self.chart_version], args
             # Without --wait: helm would wait out a pod the StatefulSet never replaces.
             assert "--reset-values" in args and "--wait" not in args
             values = json.loads(Path(args[args.index("--values") + 1]).read_text(encoding="utf-8"))
@@ -477,6 +487,77 @@ def test_a_release_this_cannot_bind_spends_no_token(tmp_path, cluster_settings, 
     with pytest.raises(connect.ConnectError, match=says):
         cluster.up()
     assert cluster.posts == [] and cluster.upgrades == [] and cluster.secrets == {}
+
+
+def _renamed(tmp_path, version="0.1.10", **settings):
+    """A release of the chart as OpenShell publishes it from 0.1.10: named
+    ``openshell``, on Quay."""
+    return _Cluster(tmp_path, chart="openshell", chart_version=version, app_version=version,
+                    published=CHART_FROM_0_1_10, **settings)
+
+
+@pytest.mark.parametrize("version", ["0.1.10", "0.1.11"])
+def test_a_release_of_the_renamed_chart_is_bound_from_quay(tmp_path, version):
+    cluster = _renamed(tmp_path, version)
+    release = kube.find(cluster.host(), cluster.target())
+    assert (release.chart_version, release.openshell_version) == (version, version)
+    record = cluster.up()
+    assert record["connected"] and cluster.bound
+    assert record["kubernetes"]["chart_version"] == version
+    # The fake helm takes an upgrade from Quay alone, at the release's version.
+    [upgrade] = cluster.upgrades
+    assert upgrade["post_renderer"] is not None
+
+
+def test_remove_upgrades_a_release_of_the_renamed_chart_from_quay(tmp_path):
+    mine = {"server": {"logLevel": "debug"}}
+    cluster = _renamed(tmp_path, values=mine)
+    cluster.up()
+    kube.remove(cluster.host(), cluster.target(), out=lambda _s: None)
+    assert cluster.values == mine and not cluster.sidecar
+    assert [u["post_renderer"] is None for u in cluster.upgrades] == [False, True]
+
+
+def test_a_release_to_0_1_9_is_still_upgraded_from_githubs_registry(tmp_path):
+    cluster = _Cluster(tmp_path, chart_version="0.1.9", app_version="0.1.9")
+    assert cluster.published == CHART_TO_0_1_9
+    cluster.up()
+    assert cluster.bound and len(cluster.upgrades) == 1
+
+
+@pytest.mark.parametrize("version, location, name", [
+    ("0.1.3", CHART_TO_0_1_9, "helm-chart"),
+    ("0.1.9", CHART_TO_0_1_9, "helm-chart"),
+    ("0.1.10", CHART_FROM_0_1_10, "openshell"),
+    ("0.1.11", CHART_FROM_0_1_10, "openshell"),
+    # By number, not by text: "0.1.100" sorts before "0.1.9" as text.
+    ("0.1.100", CHART_FROM_0_1_10, "openshell"),
+    ("0.2.0", CHART_FROM_0_1_10, "openshell"),
+    ("1.0.0", CHART_FROM_0_1_10, "openshell"),
+    ("0.0.99", CHART_TO_0_1_9, "helm-chart"),
+])
+def test_each_release_of_the_chart_is_in_one_registry_under_one_name(version, location, name):
+    assert kube.published(version) == (location, name)
+
+
+@pytest.mark.parametrize("chart, version", [
+    ("openshell", "0.1.9"),      # Quay has no 0.1.9
+    ("helm-chart", "0.1.10"),    # GitHub's registry has no 0.1.10
+], ids=["renamed-too-early", "old-name-too-late"])
+def test_a_chart_name_openshell_never_gave_that_release_spends_no_token(tmp_path, chart, version):
+    """Such a release is not from OpenShell's registries: an upgrade from
+    them would put another chart in its place."""
+    cluster = _Cluster(tmp_path, chart=chart, chart_version=version, app_version=version)
+    with pytest.raises(connect.ConnectError, match="not NVIDIA's OpenShell chart"):
+        cluster.up()
+    assert cluster.posts == [] and cluster.upgrades == [] and cluster.secrets == {}
+
+
+def test_the_refusal_of_another_chart_names_where_openshells_is(tmp_path):
+    cluster = _Cluster(tmp_path, chart="someone-elses")
+    with pytest.raises(connect.ConnectError) as refused:
+        cluster.up()
+    assert CHART_FROM_0_1_10 in str(refused.value) and CHART_TO_0_1_9 in str(refused.value)
 
 
 def test_the_proxy_of_this_shell_is_refused_on_kubernetes(cluster):

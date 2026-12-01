@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.6.72
+
+### Fixed
+
+- **Audit previews mask a secret written as a JSON member, a bearer token,
+  and a bank identifier written in groups.** A value the scan window used to
+  cut in half no longer leaves its leading digits in the preview.
+- **Policy rules match the text as sent and its normalised reading, under
+  one screening budget.** A compatibility form, or the same word split by an
+  invisible character, is read as the plain text.
+- **`artzain connect openshell` binds OpenShell 0.1.10 and later under
+  Docker Compose and Kubernetes.** From 0.1.10 (24 November 2026) OpenShell
+  publishes its images and its Helm chart to Quay, and each release is in
+  one registry only: 0.1.10 is not on GitHub's registry, and 0.1.9 is not on
+  Quay. The pinned OpenShell release stays 0.1.9, and the compatibility
+  table is what says which releases this sidecar is verified with.
+  - Compose: the gateway is found when it runs from
+    `quay.io/ai-openshell/gateway`, the image 0.1.10's
+    `deploy/docker/docker-compose.yml` names, as well as from
+    `ghcr.io/nvidia/openshell/gateway`. Before, `up` found no gateway on
+    such a host.
+  - Kubernetes: a release of the chart under its new name, `openshell`, is
+    bound, and `up`, `remove` and every later `helm upgrade` of ArtzAIn's
+    pull the chart from the registry that has the release's version:
+    `oci://quay.io/ai-openshell/charts/openshell` from 0.1.10,
+    `oci://ghcr.io/nvidia/openshell/helm-chart` before. Before, a release of
+    the renamed chart was refused as not NVIDIA's, and an upgrade always
+    pulled from GitHub's registry, which has no 0.1.10.
+
+### Changed
+
+- **A release whose chart name is not the one its version was published
+  under is refused before the token is spent** (`openshell` below 0.1.10, or
+  `helm-chart` from 0.1.10): it did not come from OpenShell's registries, and
+  ArtzAIn's `helm upgrade` would put the published chart in its place.
+- `artzain.openshell.compose.GATEWAY_IMAGE` is now `GATEWAY_IMAGES`, both
+  names. `artzain.openshell.kube.CHART` and `CHART_NAME` are the chart on
+  Quay; `CHART_TO_0_1_9` and `CHART_NAME_TO_0_1_9` are the earlier one, and
+  `published(version)` gives the location and name for a release.
+
 ## 0.6.71
 
 ### Fixed

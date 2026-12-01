@@ -51,7 +51,7 @@
 # one; a test holds them together.
 ARG PYTHON_IMAGE=base
 
-FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70 AS base
+FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS base
 
 FROM ${PYTHON_IMAGE} AS build
 ARG ARTZAIN_SOURCE=pypi
