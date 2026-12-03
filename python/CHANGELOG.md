@@ -10,6 +10,47 @@
 - **Policy rules match the text as sent and its normalised reading, under
   one screening budget.** A compatibility form, or the same word split by an
   invisible character, is read as the plain text.
+- **A policy search holds the GIL for its own deadline.** The deadline is
+  wall-clock, and a search that released the GIL was charged for time other
+  threads spent, so ordinary text was refused while the process was busy.
+- **A policy rule the parser does not understand is named.** An entry that
+  is not an object, a pattern that does not compile, or a severity other
+  than low, medium, high or critical is refused with the rule it belongs
+  to. `High` ranks as `high`. A field the reader does not know is ignored;
+  a bundle upload names it.
+- **A stored rule keeps the patterns that compile.** One pattern that does
+  not compile, or a severity that is not a rank, no longer drops the rest
+  of that rule. A fetched list is read one row at a time, so one row the
+  reader refuses does not drop the list, and a pattern that does not
+  compile is refused when the row is read.
+- **An offline policy vote screens every reading of one payload under one
+  budget.** A tool call and a JSON reply used to start a fresh screening
+  budget for each text, so a payload bought as many budgets as it had
+  readings.
+- **The budget a payload's readings share starts once the readings are
+  built**, as on the platform, so decoding a large tool call or reply does
+  not spend it. With one budget, a payload so large that matching its
+  readings takes more than `screening_budget_seconds` together (megabytes
+  of JSON; the platform takes 262,144 characters at most) is refused,
+  where each reading alone used to fit.
+  `PolicyEnforcementEvaluator.screening_deadline()` is the deadline to
+  hand to several `evaluate()` calls that should share a budget.
+- **A rule built with `ClientPolicyRule(...)` holds its severity in lower
+  case too.** `High` on a rule made that way was kept as written, ranked
+  as `low`, and refused nothing.
+- **On Windows a rewritten credentials profile keeps its access list.** The
+  profile is replaced by a new file, and a new file takes its folder's
+  access list, so a profile whose own list had been narrowed (in a folder
+  other accounts can read, say) came back open to whoever the folder
+  admits. The new file now has the list the old one had, from the moment it
+  exists: one cut loose from the folder's, one with an entry added or
+  denied on the file, or the list a profile moved here came with. Where
+  the folder gives a new file that list anyway, and for the first profile
+  at a path, nothing changes. A profile whose list cannot be read, or would
+  not let you move a file made with it, is rewritten in place where the
+  list lets you write it. A profile whose list shuts you out (no entry for
+  you, or one that denies you) is no longer replaced by one you can open:
+  the write is refused at once and the profile is left as it was.
 - **`artzain connect openshell` binds OpenShell 0.1.10 and later under
   Docker Compose and Kubernetes.** From 0.1.10 (24 November 2026) OpenShell
   publishes its images and its Helm chart to Quay, and each release is in
@@ -31,6 +72,26 @@
 
 ### Changed
 
+- **A rules list in `COGNEXUS_POLICY_RULES_JSON` or `COGNEXUS_POLICY_RULES_PATH`
+  is read whole or refused.** Beyond the faults named under Fixed,
+  `parse_rules_json()` raises `ValueError` for a field that is not a
+  rule's, however it is spelt (`ClientPolicyRule.from_dict()` ignores
+  one); for `violation_patterns` or `source_refs`
+  that is not a list of strings (one string was read as a pattern per
+  character); for a field written twice in one rule, of which JSON keeps
+  the last; for an empty pattern, which matches every text; and for a
+  pattern refused for its cost, which the first screening raised before.
+  The message names the entry as `rules[0]`, counting from 0, with its id,
+  and quotes at most 80 characters of a value. `screen_client_policy()`
+  and `load_client_policy_rules()` raise it, and offline `decide()` answers
+  `deny` with the error on the policy vote, as for a file that is not JSON.
+  If a list that loaded under 0.6.71 is refused, the message names the
+  entry to fix.
+- **One pattern search can hold the process's other threads for up to
+  50 ms** (`pattern_budget_seconds`), and searches in different threads no
+  longer run at the same time: a search keeps the interpreter lock (see
+  Fixed). The budget for a whole call (`screening_budget_seconds`, 2 s) is
+  still wall-clock.
 - **A release whose chart name is not the one its version was published
   under is refused before the token is spent** (`openshell` below 0.1.10, or
   `helm-chart` from 0.1.10): it did not come from OpenShell's registries, and

@@ -641,7 +641,9 @@ from `COGNEXUS_POLICY_RULES_JSON` or `COGNEXUS_POLICY_RULES_PATH`, beside the
 built-in conduct rules, and it never fetches any. A list that loads is kept for
 the process, and `load_client_policy_rules(force_refresh=True)` reloads it.
 Rules that cannot be loaded (a missing file, JSON that does not parse or is
-neither a list nor `{"rules": [...]}`) make that vote `deny`, carrying the
+neither a list nor `{"rules": [...]}`, a rule that cannot be read in full:
+an unknown field, a pattern that does not compile, a severity that is not
+`low`, `medium`, `high` or `critical`) make that vote `deny`, carrying the
 error. With a key, the platform decides against your team's rules, and the
 local ones are not sent.
 

@@ -753,7 +753,9 @@ describe("grokbot-artzain decide, the tool call's arguments", () => {
       );
 
       const status = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn("powershell.exe", ["-NoProfile", "-File", script], {
+        // A machine whose policy refuses script files would stop here,
+        // before the CLI starts. The policy is set for this one process.
+        const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], {
           env: cleanEnv(),
           timeout: RUN_TIMEOUT_MS,
           windowsHide: true,

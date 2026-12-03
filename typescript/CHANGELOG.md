@@ -4,6 +4,15 @@ All notable changes to `@cognexuslabs/artzain`. Headings are the bare
 version (`## 0.1.5`): the mirror's `publish-npm.yml` cuts the GitHub release
 notes for tag `sdk-ts-v<version>` from the matching section.
 
+## 0.1.14
+
+### Fixed
+
+- **A credentials profile that cannot be read is not treated as no profile.**
+  `resolveCredentials` refuses the call before anything is sent, the way the
+  Python SDK does. `readProfile` still answers `{}`. A missing file is still
+  no profile. The error names the profile, never its path or its contents.
+
 ## 0.1.13
 
 ### Changed
