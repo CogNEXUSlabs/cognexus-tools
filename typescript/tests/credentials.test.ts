@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { configure, decide, DecisionError, fetchApiKeyIdentity, postSdkEvent } from "../src/index.js";
-import { _resetConfigForTests } from "../src/config.js";
+import { _resetConfigForTests, _setProfileReaderForTests, readProfile } from "../src/config.js";
 import type { FetchLike } from "../src/decide.js";
 
 const SELF_HOSTED = "https://engine.selfhosted.example";
@@ -65,6 +65,29 @@ afterEach(() => {
 async function decideWith(fetchImpl: FetchLike) {
   return decide({ action: "send_email", target: "crm:contact:1", payload: "hello", fetchImpl });
 }
+
+describe("a profile that cannot be read is not a profile with no key", () => {
+  it("sends nothing, and readProfile still answers an empty table", async () => {
+    const path = join(tmpdir(), "artzain-unreadable", "credentials.toml");
+    process.env.COGNEXUS_CREDENTIALS_PATH = path;
+    _setProfileReaderForTests(() => {
+      const err = new Error("EACCES") as NodeJS.ErrnoException;
+      err.code = "EACCES";
+      throw err;
+    });
+    try {
+      expect(readProfile()).toEqual({});
+      const calls: Array<{ url: string; key?: string }> = [];
+      const err = await decideWith(recorder(calls)).catch((e) => e);
+      expect(err).toBeInstanceOf(DecisionError);
+      expect(calls).toEqual([]);
+      expect(err.message).toContain("could not be read");
+      expect(err.message).not.toContain(path);
+    } finally {
+      _setProfileReaderForTests(undefined);
+    }
+  });
+});
 
 describe("a key goes only to the host it was issued with", () => {
   it("refuses the profile's key for a host named by COGNEXUS_API_BASE_URL", async () => {

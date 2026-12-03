@@ -57,21 +57,57 @@ function nodeFs(): NodeFsLike | undefined {
   }
 }
 
+/** Label for the profile. Messages name sources, never values. */
+const PROFILE_SOURCE = "credentials profile";
+
 /**
- * The `[default]` table of `credentials.toml` — the same minimal TOML subset
- * the Python CLI writes and reads (`key = "value"` lines under a `[section]`
- * header; no dependency). `{}` when there is no file, no reader, or no
- * `[default]` table.
+ * The host that is set is not the host the API key was issued with, or the
+ * credentials profile is there but cannot be read. Nothing was sent; the
+ * message names the settings involved, never their values or the path.
  */
-export function readProfile(): Record<string, string> {
+export class CredentialConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CredentialConflictError";
+  }
+}
+
+function profileUnreadable(): CredentialConflictError {
+  return new CredentialConflictError(
+    "Not sent: the credentials profile could not be read (permission denied, " +
+      "or another program holds a lock on it). It holds the API key `artzain login` " +
+      "saved and the host that key was issued with, so no key is sent until it can " +
+      "be read. If another program has it open, try again; otherwise fix its " +
+      "permissions, remove it, or set COGNEXUS_CREDENTIALS_PATH to another file.",
+  );
+}
+
+/**
+ * The `[default]` table of `credentials.toml`. Throws when a file is there
+ * but cannot be read: that is not the same as no profile.
+ */
+/** Test seam. Production reads the file; a test can supply the read. */
+let profileReadForTests: ((path: string) => string) | undefined;
+
+export function _setProfileReaderForTests(
+  reader: ((path: string) => string) | undefined,
+): void {
+  profileReadForTests = reader;
+}
+
+function loadProfile(): Record<string, string> {
   const path = credentialsPath();
   const fs = nodeFs();
-  if (!path || !fs) return {};
+  if (!path || !(fs || profileReadForTests)) return {};
   let text: string;
   try {
-    text = fs.readFileSync(path, "utf8");
-  } catch {
-    return {};
+    text = (profileReadForTests ?? ((file: string) => fs!.readFileSync(file, "utf8")))(path);
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    // Gone, or not a file. A directory is not a profile (a read of one is
+    // not "the key is in here and we cannot see it").
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return {};
+    throw profileUnreadable();
   }
   const tables: Record<string, Record<string, string>> = { default: {} };
   let section = "default";
@@ -98,8 +134,24 @@ export function readProfile(): Record<string, string> {
   return tables.default ?? {};
 }
 
-function profileValue(key: string): string | undefined {
-  const v = readProfile()[key];
+/**
+ * The `[default]` table of `credentials.toml` — the same minimal TOML subset
+ * the Python CLI writes and reads (`key = "value"` lines under a `[section]`
+ * header; no dependency). `{}` when there is no file, no reader, or no
+ * `[default]` table, and also when a file is there that cannot be read.
+ * `resolveCredentials` tells that last case apart and refuses to send.
+ */
+export function readProfile(): Record<string, string> {
+  try {
+    return loadProfile();
+  } catch (err) {
+    if (err instanceof CredentialConflictError) return {};
+    throw err;
+  }
+}
+
+function profileField(profile: Record<string, string>, key: string): string | undefined {
+  const v = profile[key];
   return v && v.trim() ? v.trim() : undefined;
 }
 
@@ -109,20 +161,6 @@ function trimSlashes(raw: string): string {
   let end = raw.length;
   while (end > 0 && raw.charCodeAt(end - 1) === 47) end--;
   return raw.slice(0, end);
-}
-
-/** Label for the profile. Messages name sources, never values. */
-const PROFILE_SOURCE = "credentials profile";
-
-/**
- * The host that is set is not the host the API key was issued with. Nothing
- * was sent; the message names the settings involved, never their values.
- */
-export class CredentialConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CredentialConflictError";
-  }
 }
 
 /** An API key and the host it goes to, decided together. Sources are labels. */
@@ -145,9 +183,13 @@ export interface ResolvedCredentials {
  * the default, since nothing is sent.
  *
  * @throws CredentialConflictError when `configure({ baseUrl })` or
- *   `COGNEXUS_API_BASE_URL` names a host other than the key's.
+ *   `COGNEXUS_API_BASE_URL` names a host other than the key's, and when the
+ *   credentials profile is there but cannot be read.
  */
 export function resolveCredentials(): ResolvedCredentials {
+  // One read. A file that cannot be read is not a profile with no key: the
+  // key may be in it, so nothing is sent until it can be read.
+  const profile = loadProfile();
   let named: string | undefined;
   let namedSource = "";
   if (state.baseUrl !== undefined) {
@@ -158,8 +200,8 @@ export function resolveCredentials(): ResolvedCredentials {
     namedSource = "COGNEXUS_API_BASE_URL";
   }
 
-  const profileKey = profileValue("api_key");
-  const rawProfileBase = profileValue("base_url");
+  const profileKey = profileField(profile, "api_key");
+  const rawProfileBase = profileField(profile, "base_url");
   const profileBase = rawProfileBase ? trimSlashes(rawProfileBase) || undefined : undefined;
 
   let apiKey: string | undefined;
@@ -231,4 +273,5 @@ export function hasApiKey(): boolean {
 export function _resetConfigForTests(): void {
   delete state.apiKey;
   delete state.baseUrl;
+  profileReadForTests = undefined;
 }

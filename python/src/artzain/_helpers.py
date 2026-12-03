@@ -1003,7 +1003,24 @@ def _load_fetched_policy_rules(*, force_refresh: bool) -> list[ClientPolicyRule]
             rows = cloud._fetch_policy_rules(creds, quiet=continuing)
             if not all(isinstance(r, dict) for r in rows):
                 raise cloud._PolicyRulesFetchFailed("the answer holds a row that is not a rule")
-            rules = _with_conduct_rules([ClientPolicyRule.from_dict(r) for r in rows])
+            # One row the reader refuses is left out. It must not fail the
+            # fetch: the rest of the list is the tenant's rules. A pattern
+            # that does not compile is refused here, where the row can be
+            # left out, rather than at the first screening, which would raise.
+            parsed: list[ClientPolicyRule] = []
+            for row in rows:
+                try:
+                    rule = ClientPolicyRule.from_dict(row)
+                    rule.compiled_patterns()
+                except Exception as exc:  # one row, not the list
+                    _log.warning(
+                        "policy rules fetch left out rule %s (%s)",
+                        row.get("rule_id") or row.get("id") or "?",
+                        type(exc).__name__,
+                    )
+                    continue
+                parsed.append(rule)
+            rules = _with_conduct_rules(parsed)
         except cloud._PolicyRulesFetchFailed as exc:  # a failed fetch is not a tenant without rules
             return _policy_rules_fetch_failed(state, str(exc), source, generation, origin=origin)
         except Exception as exc:  # nor is an answer that does not read as rules

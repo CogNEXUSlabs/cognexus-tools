@@ -1360,6 +1360,7 @@ def evaluate_tool_call_policy(
     evaluator: "PolicyEnforcementEvaluator",
     payload: str,
     rules: "Sequence[ClientPolicyRule]",
+    deadline: Optional[float] = None,
 ) -> "PolicyEnforcementReport":
     """Policy screen of a ``tool_call`` payload: as sent, then each of :func:`decoded_texts`.
 
@@ -1372,11 +1373,23 @@ def evaluate_tool_call_policy(
     every text the conduct rules count client words only when
     :func:`conduct_client_context` does not rule them out; *evaluator*'s
     ``evaluate`` receives that as its ``client_context`` keyword.
+
+    Every reading shares one deadline. When the caller does not pass one, it
+    is this evaluator's ``screening_deadline()``, taken once. A fresh budget
+    per reading would let a payload buy as many budgets as it has texts. The
+    budget starts once the readings are built: decoding a large call takes
+    time of its own, and the budget is for matching.
     """
     context = conduct_client_context(payload)
+    readings = tool_call_policy_readings(payload)
+    if deadline is None:
+        deadline = evaluator.screening_deadline()
     return combine_policy_reports([
-        evaluator.evaluate(text, rules, client_context=context, json_string_escapes=escapes)
-        for text, escapes in tool_call_policy_readings(payload)
+        evaluator.evaluate(
+            text, rules, client_context=context, json_string_escapes=escapes,
+            deadline=deadline,
+        )
+        for text, escapes in readings
     ])
 
 

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from artzain._access_list import access_list, create_with
 from artzain._private_files import replace_file
 
 __all__ = [
@@ -324,7 +325,17 @@ def write_profile(*, api_key: str, base_url: str = "", email: str = "") -> Path:
     tried again for a few seconds, and if it still fails the error is raised
     with the profile left as it was, rather than rewritten in place, which
     Windows truncates and then refuses to write while another process holds a
-    lock on it. A directory that takes no new file has the profile rewritten in
+    lock on it. A file there has no mode: who may open it is its access list,
+    which a new file takes from its directory. The new profile has the list
+    the old one had: where that is not what the directory gives a new file
+    (the list was cut loose from the directory's, an entry was added or
+    denied on the file, or the file was moved here with the list of where it
+    was) the new file is made with it, so the new key is open to the accounts
+    the old one was and to no others. A profile whose list cannot be read, or
+    would not let this account move a file made with it, is rewritten in
+    place, which keeps the list, where the list lets it be written; the write
+    is refused otherwise. The first profile at a path takes its directory's
+    list. A directory that takes no new file has the profile rewritten in
     place, as before. A new file an interrupted write left beside the profile,
     with its key, is removed once it is old. The SDK's own directory, or one
     this write makes, is closed to other users; one that is there already is
@@ -451,7 +462,10 @@ def _write_file(target: Path, data: bytes, owner: Optional[tuple[int, int]]) -> 
     try:
         fd, new = _create_beside(target)
     except PermissionError:
-        # The directory takes no new file: rewrite the profile in place.
+        # The directory takes no new file, or (Windows) the profile's
+        # access list cannot be read, or would not let a new file made with
+        # it be moved: rewrite the profile in place, where it keeps the list
+        # it has.
         _write_in_place(target, data)
         return
     if owner is not None:
@@ -464,18 +478,53 @@ def _create_beside(target: Path) -> tuple[int, str]:
     """A new file beside *target*, open for writing, and its name.
 
     Created exclusively, so nothing already at the name is opened, and on POSIX
-    readable by its owner alone from the start. A PermissionError means the
-    directory takes no new file: it is not tried again under another name, as
-    tempfile does on Windows for as long as the directory is not read-only.
+    readable by its owner alone from the start. On Windows, where a new file
+    takes its directory's access list, the new file has the list *target*
+    has (:mod:`artzain._access_list`). Where the directory gives a new file
+    that list anyway, the file is the one made here as before. Where it does
+    not, that file, still empty, is removed and another is made with
+    *target*'s list from the start, so the key is never in a file more
+    accounts can open than could open the profile it replaces. A
+    PermissionError means the directory takes no new file or does not let
+    one be removed, or *target*'s list cannot be read or would not let the
+    new file be moved: it is not
+    tried again under another name, as tempfile does on Windows for as long
+    as the directory is not read-only.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    kept = access_list(target)  # None off Windows, and with no profile yet
     for _ in range(8):
         new = os.path.join(target.parent, f".{target.name}.{secrets.token_hex(6)}{_NEW_FILE_SUFFIX}")
         try:
-            return os.open(new, flags, stat.S_IRUSR | stat.S_IWUSR), new
+            fd = os.open(new, flags, stat.S_IRUSR | stat.S_IWUSR)
+        except FileExistsError:
+            continue
+        if kept is None:
+            return fd, new
+        try:
+            given = access_list(new)
+        except BaseException:
+            _discard(fd, new)
+            raise
+        if given is not None and given.same_as(kept):
+            return fd, new
+        _discard(fd, new)
+        if os.path.lexists(new):
+            # A directory that lets a file be made and not removed. Another
+            # name would only leave another empty file.
+            raise PermissionError(errno.EACCES, "the directory does not let a new file be removed")
+        try:
+            return create_with(new, kept), new
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "no free name beside the credentials profile")
+
+
+def _discard(fd: int, new: str) -> None:
+    """Close and remove the new file *new*, which nothing was written to."""
+    os.close(fd)
+    with contextlib.suppress(OSError):
+        os.unlink(new)
 
 
 def _write_all(fd: int, data: bytes) -> None:

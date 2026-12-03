@@ -636,9 +636,15 @@ def _offline_policy_vote(payload: str, kind: str) -> dict[str, Any]:
         # text as written; only a tool_call as sent measures escapes decoded.
         from artzain.tool_call_contract import combine_policy_reports, tool_call_policy_texts
 
-        report = combine_policy_reports(
-            [evaluator.evaluate(text, rules) for text in tool_call_policy_texts(payload)]
-        )
+        # One budget for every text of this reply. A fresh budget per text
+        # would let the reply buy as many as it has readings. A tool_call
+        # shares its budget inside evaluate_tool_call_policy. The budget
+        # starts once the texts are built, so decoding does not spend it.
+        texts = tool_call_policy_texts(payload)
+        deadline = evaluator.screening_deadline()
+        report = combine_policy_reports([
+            evaluator.evaluate(text, rules, deadline=deadline) for text in texts
+        ])
     else:
         report = evaluator.evaluate(payload, rules)
     if not report.has_violations:

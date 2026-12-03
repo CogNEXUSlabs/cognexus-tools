@@ -13,11 +13,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import re
 import time
 import weakref
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from typing import Any, Optional, Sequence
 
@@ -183,6 +184,31 @@ def _admit(raw: Any, compiled: Any) -> None:
             _ADMITTED[raw] = compiled
 
 
+_log = logging.getLogger("cognexus.policy_enforcement")
+
+#: The severities the evaluator and the votes rank, least severe first.
+RULE_SEVERITIES: tuple[str, ...] = ("low", "medium", "high", "critical")
+_SEVERITIES = frozenset(RULE_SEVERITIES)
+
+
+def _ranked_severity(raw: Any, rule_id: str) -> str:
+    """``low``, ``medium``, ``high`` or ``critical``.
+
+    A capitalised severity is the same rank: ``High`` blocks where ``high``
+    does. Anything else is refused, rather than stored as a rank nothing
+    blocks on.
+    """
+    if raw is None or raw == "":
+        return "medium"
+    severity = str(raw).strip().lower()
+    if severity not in _SEVERITIES:
+        raise ValueError(
+            f"rule {rule_id or '?'} severity {raw!r} is not "
+            "low, medium, high, or critical"
+        )
+    return severity
+
+
 @dataclass(frozen=True)
 class ClientPolicyRule:
     """One enforceable rule derived from a client policy document."""
@@ -196,12 +222,24 @@ class ClientPolicyRule:
     violation_patterns: tuple[str, ...] = ()
     severity: str = "medium"
 
+    def __post_init__(self) -> None:
+        # Held in lower case however it was written. Every reader compares it
+        # with the lower-case names (``should_block``, the votes' ranking, a
+        # bundle's resolution map), so ``High`` ranked as an unknown severity,
+        # which counts as ``low`` and blocks nothing.
+        severity = self.severity
+        if isinstance(severity, str):
+            folded = severity.strip().lower()
+            if folded != severity:
+                object.__setattr__(self, "severity", folded)
+
     @cached_property
     def _compiled(self) -> tuple[re.Pattern[str], ...]:
         # Compiled once per rule instance (the dataclass is frozen, but
-        # ``cached_property`` writes straight to ``__dict__``); invalid
-        # patterns are skipped exactly as before. A pattern a live rule has
-        # already admitted is taken from it (_ADMITTED).
+        # ``cached_property`` writes straight to ``__dict__``). A pattern a
+        # live rule has already admitted is taken from it (_ADMITTED). A
+        # pattern that does not compile raises: skipping it kept the rule
+        # and enforced nothing of that pattern.
         out: list[re.Pattern[str]] = []
         for raw in self.violation_patterns:
             admitted = _admitted(raw)
@@ -219,8 +257,10 @@ class ClientPolicyRule:
                 )
             try:
                 compiled = _compile_tenant(raw)
-            except _PATTERN_ERRORS:
-                continue
+            except _PATTERN_ERRORS as exc:
+                raise ValueError(
+                    f"rule {self.rule_id or '?'} pattern {raw[:80]!r} does not compile"
+                ) from exc
             _admit(raw, compiled)
             out.append(compiled)
         return tuple(out)
@@ -248,18 +288,68 @@ class ClientPolicyRule:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ClientPolicyRule:
+        """A rule from a mapping.
+
+        A field this reader does not know is ignored. A bundle upload names
+        such a field and refuses the bundle. A severity that is not a rank
+        is refused here.
+        """
         refs = data.get("source_refs") or []
+        rule_id = str(data.get("rule_id") or data.get("id") or "")
         pats = data.get("violation_patterns") or []
         return cls(
-            rule_id=str(data.get("rule_id") or data.get("id") or ""),
+            rule_id=rule_id,
             title=str(data.get("title") or ""),
             summary=str(data.get("summary") or ""),
             category=str(data.get("category") or "general"),
             agent=str(data.get("agent") or "compliance_monitor"),
             source_refs=tuple(str(x) for x in refs),
             violation_patterns=tuple(str(x) for x in pats),
-            severity=str(data.get("severity") or "medium"),
+            severity=_ranked_severity(data.get("severity"), rule_id),
         )
+
+    @classmethod
+    def from_stored(cls, data: dict[str, Any]) -> ClientPolicyRule:
+        """A rule already stored.
+
+        ``from_dict`` refuses a severity it cannot rank, and
+        ``compiled_patterns`` refuses a pattern that does not compile. A rule
+        written before those refusals still enforces the patterns that do
+        compile. An unknown severity is ranked medium and named. A pattern
+        that does not compile is left off the rule and named. A pattern the
+        refusal gate will not run still raises, so the caller drops the rule.
+        ``violation_patterns`` that is not a list of strings raises: a string
+        would otherwise be read one character at a time.
+        """
+        rule_id = str(data.get("rule_id") or data.get("id") or "")
+        pats = data.get("violation_patterns") or []
+        if not isinstance(pats, list) or not all(isinstance(pat, str) for pat in pats):
+            raise ValueError(
+                f"rule {rule_id or '?'} violation_patterns is not a list of strings"
+            )
+        body = dict(data)
+        try:
+            _ranked_severity(body.get("severity"), rule_id)
+        except ValueError as exc:
+            _log.warning("%s", exc)
+            body["severity"] = "medium"
+        rule = cls.from_dict(body)
+        kept: list[str] = []
+        for raw in rule.violation_patterns:
+            one = replace(rule, violation_patterns=(raw,))
+            try:
+                one.compiled_patterns()
+            except PatternTooCostly:
+                raise
+            except ValueError as exc:
+                _log.warning("%s", exc)
+                continue
+            kept.append(raw)
+        if len(kept) != len(rule.violation_patterns):
+            if not kept:
+                raise ValueError(f"rule {rule.rule_id or '?'} has no pattern that compiles")
+            rule = replace(rule, violation_patterns=tuple(kept))
+        return rule
 
 
 @dataclass
@@ -367,7 +457,10 @@ class PolicyEnforcementConfig:
     #: ceiling above can be generous: a rule set is normally many cheap patterns
     #: (hundreds of them measure well under a millisecond each), so a single
     #: search reaching this is a pattern behaving unlike any of them, not a
-    #: tenant with a lot of rules.
+    #: tenant with a lot of rules. A search keeps the interpreter lock while it
+    #: runs, so these seconds are the search's own work and not its wait for
+    #: other threads, and they are also the longest one search can hold the
+    #: process's other threads up.
     pattern_budget_seconds: float = 0.05
 
 
@@ -1349,6 +1442,16 @@ class PolicyEnforcementEvaluator:
     def __init__(self, config: PolicyEnforcementConfig | None = None) -> None:
         self.config = config or PolicyEnforcementConfig()
 
+    def screening_deadline(self) -> float:
+        """The :func:`time.monotonic` reading ``screening_budget_seconds`` from now.
+
+        What :meth:`evaluate` allows itself when it is given no deadline. A
+        caller that screens one payload as several texts takes one of these
+        first and hands it to every call, so the texts share one budget
+        between them and their number does not multiply it.
+        """
+        return time.monotonic() + max(0.0, float(self.config.screening_budget_seconds))
+
     def _search(
         self, pat: Any, text: str, pos: int, deadline: float
     ) -> Optional[Any]:
@@ -1380,7 +1483,10 @@ class PolicyEnforcementEvaluator:
                 "policy screening allows no time for a single pattern"
             )
         try:
-            return method(text, pos, timeout=allowed)
+            # The deadline is wall-clock. A search that releases the GIL is
+            # charged for time other threads spend, so ordinary text is
+            # refused while the process is busy. Hold the GIL for this search.
+            return method(text, pos, timeout=allowed, concurrent=False)
         except TimeoutError:
             raise PatternBudgetExceeded(
                 f"one policy pattern did not finish within {allowed:.3f}s "
@@ -1427,8 +1533,8 @@ class PolicyEnforcementEvaluator:
 
         *deadline* is a :func:`time.monotonic` reading by which the matching
         has to be done, for a caller screening one payload several ways to
-        bound all of them together; without one, ``screening_budget_seconds``
-        is allowed from here. The text is matched as sent and, when that
+        bound all of them together (:meth:`screening_deadline` makes one);
+        without one, ``screening_budget_seconds`` is allowed from here. The text is matched as sent and, when that
         differs, on the normalised reading (:func:`_policy_readings`); both
         use this same deadline. Reaching it raises
         :class:`PatternBudgetExceeded`.
@@ -1437,7 +1543,7 @@ class PolicyEnforcementEvaluator:
         :raises PatternTooCostly: if a rule holds a pattern that must not run.
         """
         if deadline is None:
-            deadline = time.monotonic() + max(0.0, float(self.config.screening_budget_seconds))
+            deadline = self.screening_deadline()
         if not text or not rules:
             return PolicyEnforcementReport(
                 violation_count=0,
@@ -1589,9 +1695,7 @@ class PolicyEnforcementEvaluator:
             return decoded + 1 if at is None else bisect_right(at, decoded)
 
         if deadline is None:
-            deadline = time.monotonic() + max(
-                0.0, float(self.config.screening_budget_seconds)
-            )
+            deadline = self.screening_deadline()
         limit = int(self.config.approval_max_matches)
         marker = markers.first_near(pos(first.start()))
         if marker is None or limit < 1:
@@ -1654,13 +1758,155 @@ class PolicyEnforcementEvaluator:
         return False
 
 
+#: The fields of a rule as :meth:`ClientPolicyRule.to_dict` writes them, and
+#: ``id``, which :meth:`ClientPolicyRule.from_dict` reads as ``rule_id``.
+_RULE_FIELDS: tuple[str, ...] = (
+    "rule_id",
+    "id",
+    "title",
+    "summary",
+    "category",
+    "agent",
+    "source_refs",
+    "violation_patterns",
+    "severity",
+)
+
+
+#: The most of a value from the list that a refusal quotes. The SDK carries
+#: the refusal on every offline decision it denies, so its length must not be
+#: the list's to choose.
+_REFUSAL_QUOTE_CHARS = 80
+#: How many unknown fields a refusal names before it counts the rest.
+_REFUSAL_FIELDS_NAMED = 5
+
+
+def _quoted(value: Any) -> str:
+    """``repr(value)``, cut to :data:`_REFUSAL_QUOTE_CHARS`."""
+    if isinstance(value, str) and len(value) > _REFUSAL_QUOTE_CHARS:
+        value = value[:_REFUSAL_QUOTE_CHARS]
+        return repr(value) + "..."
+    shown = repr(value)
+    if len(shown) > _REFUSAL_QUOTE_CHARS:
+        return shown[:_REFUSAL_QUOTE_CHARS] + "..."
+    return shown
+
+
+def _no_field_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's members as a dict, refusing a key written twice.
+
+    ``json.loads`` keeps the last of two, so a rule whose second
+    ``violation_patterns`` is empty would load with no pattern.
+    """
+    members: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in members:
+            raise ValueError(
+                f"the field {_quoted(key)} is written twice in one object, "
+                "and only the last would be read"
+            )
+        members[key] = value
+    return members
+
+
+def _strings(where: str, field_name: str, value: Any) -> None:
+    """Refuse *value* unless it is absent or a list of strings."""
+    if value is None:
+        return
+    if not isinstance(value, list):
+        raise ValueError(
+            f"{where}: {field_name} is {type(value).__name__}, not a list of strings"
+        )
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise ValueError(
+                f"{where}: {field_name}[{index}] is {type(item).__name__}, not a string"
+            )
+
+
+def _parsed_rule(index: int, entry: Any) -> ClientPolicyRule:
+    """The rule *entry* writes, or the reason it cannot be read as one.
+
+    The entry is named ``rules[index]``, from 0, as the bundle validator
+    names one.
+    """
+    where = f"rules[{index}]"
+    if not isinstance(entry, dict):
+        raise ValueError(f"{where} is not an object")
+    name = entry.get("rule_id") or entry.get("id")
+    if isinstance(name, str) and name:
+        where = f"{where} ({name[:80]})"
+    unknown = sorted(str(key) for key in entry if key not in _RULE_FIELDS)
+    if unknown:
+        named = ", ".join(_quoted(key) for key in unknown[:_REFUSAL_FIELDS_NAMED])
+        if len(unknown) > _REFUSAL_FIELDS_NAMED:
+            named += f" and {len(unknown) - _REFUSAL_FIELDS_NAMED:,} more"
+        raise ValueError(
+            f"{where} has {'a field' if len(unknown) == 1 else 'fields'} this "
+            f"parser does not know: {named}. "
+            f"A rule's fields are {', '.join(_RULE_FIELDS)}"
+        )
+    _strings(where, "source_refs", entry.get("source_refs"))
+    patterns = entry.get("violation_patterns")
+    _strings(where, "violation_patterns", patterns)
+    severity = entry.get("severity")
+    if severity is not None and not (
+        isinstance(severity, str) and severity.strip().lower() in RULE_SEVERITIES
+    ):
+        raise ValueError(
+            f"{where}: severity {_quoted(severity)} is not one of "
+            f"{', '.join(RULE_SEVERITIES)}"
+        )
+    for index, pattern in enumerate(patterns or ()):
+        at = f"{where}: violation_patterns[{index}]"
+        if not pattern:
+            raise ValueError(f"{at} is empty, and would match every text")
+        # The cost gate first, as a rule's own compiling asks it: a pattern
+        # too deep to read is its refusal, and the engine, asked first, gives
+        # up on one with a ``RecursionError``. Refused here with the other
+        # faults, and not on the first decision that screens the rule.
+        refusal = pattern_refusal(pattern)
+        if refusal is not None:
+            raise PatternTooCostly(f"{at} is refused: {refusal}")
+        try:
+            _compile_tenant(pattern)
+        except Exception as exc:  # noqa: BLE001 - the engines do not agree on a type
+            # Not only ``_PATTERN_ERRORS``: the deadline-capable engine raises
+            # ``KeyError`` on a version flag, for one.
+            detail = str(exc)[:200] or type(exc).__name__
+            raise ValueError(f"{at} does not compile ({detail})") from None
+    rule = ClientPolicyRule.from_dict(entry)
+    rule.compiled_patterns()  # compiled once, here, and kept on the rule
+    return rule
+
+
 def parse_rules_json(raw: str) -> list[ClientPolicyRule]:
-    data = json.loads(raw)
+    """The rules a JSON array, or ``{"rules": [...]}``, writes.
+
+    The list is read whole or not at all. An entry that is not an object, a
+    field this parser does not know (a misspelt ``violation_patterns`` leaves
+    a rule that matches nothing), ``violation_patterns`` or ``source_refs``
+    that is not a list of strings, a pattern that does not compile and a
+    severity outside :data:`RULE_SEVERITIES` each raise, naming the rule by
+    its place in the list, from 0, and its id. Dropping any of them would
+    leave a list that loads and a rule that never fires. So would a field
+    written twice in one object, of which JSON keeps the last, and that
+    raises too. An empty pattern is refused for the opposite fault: it
+    matches every text.
+
+    What a refusal quotes from the list is cut short, so its length is not
+    the list's to choose.
+
+    :raises ValueError: if the text is not JSON, not a rule list, or holds a
+        rule that cannot be read in full. :class:`PatternTooCostly`, which is
+        one, if a pattern is a shape that must not run.
+    """
+    data = json.loads(raw, object_pairs_hook=_no_field_twice)
     if isinstance(data, dict) and "rules" in data:
         data = data["rules"]
     if not isinstance(data, list):
         raise ValueError("expected a JSON array of rules or {rules: [...]}")
-    return [ClientPolicyRule.from_dict(x) for x in data if isinstance(x, dict)]
+    return [_parsed_rule(index, entry) for index, entry in enumerate(data)]
 
 
 __all__ = [

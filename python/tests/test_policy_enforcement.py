@@ -376,7 +376,7 @@ def test_evaluate_does_not_recompile_rule_patterns() -> None:
     assert compile_mock.call_count == 12 * 6
 
 
-def test_compiled_patterns_are_stable_and_invalid_ones_skipped() -> None:
+def test_compiled_patterns_are_stable_and_one_that_does_not_compile_is_refused() -> None:
     rule = ClientPolicyRule.from_dict(
         {
             "rule_id": "CPR-mixed",
@@ -385,20 +385,27 @@ def test_compiled_patterns_are_stable_and_invalid_ones_skipped() -> None:
             "violation_patterns": [r"valid.{0,5}one", r"(unclosed", r"VALID.two"],
         }
     )
-    first = rule.compiled_patterns()
-    assert first is rule.compiled_patterns()
+    with pytest.raises(ValueError, match="does not compile"):
+        rule.compiled_patterns()
+    sound = ClientPolicyRule.from_dict(
+        {
+            "rule_id": "CPR-sound",
+            "title": "Sound",
+            "summary": "Do not.",
+            "violation_patterns": [r"valid.{0,5}one", r"VALID.two"],
+            "severity": "High",
+        }
+    )
+    first = sound.compiled_patterns()
+    assert first is sound.compiled_patterns()
     assert [p.pattern for p in first] == [r"valid.{0,5}one", r"VALID.two"]
     assert all(p.flags & re.IGNORECASE for p in first)
-    assert rule.to_dict()["violation_patterns"] == [
-        r"valid.{0,5}one",
-        r"(unclosed",
-        r"VALID.two",
-    ]
-    report = PolicyEnforcementEvaluator().evaluate("Valid Two", [rule])
+    assert sound.severity == "high"
+    report = PolicyEnforcementEvaluator().evaluate("Valid Two", [sound])
     assert report.violation_count == 1
     assert report.findings[0].matched_pattern == r"VALID.two"
-    assert rule == ClientPolicyRule.from_dict(rule.to_dict())
-    assert hash(rule) == hash(ClientPolicyRule.from_dict(rule.to_dict()))
+    assert sound == ClientPolicyRule.from_dict(sound.to_dict())
+    assert hash(sound) == hash(ClientPolicyRule.from_dict(sound.to_dict()))
 
 
 _CONTEXT_BODY = (
