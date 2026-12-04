@@ -157,7 +157,7 @@ function maybeEnrollOnce(
     if (!slot) return;
     if (result.ok) {
       try {
-        await recordEnroll(slot, version, new Date());
+        await recordEnroll(slot, version, new Date(), { background: true });
       } catch {
         /* the next decide enrolls again when the record did not land */
       }

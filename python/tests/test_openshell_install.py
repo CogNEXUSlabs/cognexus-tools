@@ -148,7 +148,7 @@ class _Bare:
 
 def test_the_release_is_the_one_this_artzain_binds():
     assert "v" + install.RELEASE == interceptor.PINNED_OPENSHELL
-    assert install.BASE_URL == "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.9/"
+    assert install.BASE_URL == "https://github.com/ai-openshell/openshell/releases/download/v0.1.9/"
 
 
 def test_the_real_pins_name_each_package_once_by_a_whole_sha256(monkeypatch):

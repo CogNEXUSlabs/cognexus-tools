@@ -26,7 +26,7 @@ from typing import Any, Callable, List, Mapping, Tuple
 
 #: The OpenShell release installed: the one the interceptor is pinned to.
 RELEASE = "0.1.9"
-BASE_URL = f"https://github.com/NVIDIA/OpenShell/releases/download/v{RELEASE}/"
+BASE_URL = f"https://github.com/ai-openshell/openshell/releases/download/v{RELEASE}/"
 
 #: NVIDIA's packages of :data:`RELEASE`, by architecture as the package
 #: manager names it, with the SHA-256 the release's

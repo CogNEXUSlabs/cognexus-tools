@@ -80,6 +80,17 @@ The trusted keys for leaf/seal signatures still come from the bundle itself
 (backwards compatible); the certificate layer is an *additional* binding of
 those keys to the Evidence Root.  Certificate problems therefore never turn
 an intact bundle into a failure — they cap the claim at SELF-ATTESTED.
+
+Two chain versions.  A v1 chain is Ed25519 throughout and hangs from
+``root_public_key_pem``.  A hybrid (v2) chain hangs from ``root_keys``, an
+Ed25519 key and an ML-DSA-87 key: its issuing and deployment certificates
+carry a ``signatures`` list, and a certificate is accepted only when the
+signature of every key its issuer holds is there and verifies.  The versions
+do not mix inside one chain, and a section may carry both chains.  Leaves,
+seals and the manifest are Ed25519 in either case.  Checking a hybrid chain
+needs a ``cryptography`` that has ML-DSA; with one that has none the chain
+is reported as not checked and the claim is capped at SELF-ATTESTED, as it
+is without ``cryptography`` at all.
 """
 
 from __future__ import annotations
@@ -122,6 +133,16 @@ EVIDENCE_ROOT_FINGERPRINTS: tuple[str, ...] = (
 
 _ISSUING_CERT_FORMAT = "cognexus-issuing-certificate"
 _DEPLOYMENT_CERT_FORMAT = "cognexus-licence-certificate"
+
+#: The hybrid formats (the number in the name equals ``format_version``) and
+#: the algorithms this verifier requires of every v2 issuer, in the order a
+#: key list and a ``signatures`` list carry them (sorted by name).  An issuer
+#: key list without both is refused, and so is one naming an algorithm that
+#: is not here: a verifier that cannot check a key attests nothing.
+_ROOT_RECORD_FORMAT_V2 = "cognexus-evidence-root-v2"
+_ISSUING_CERT_FORMAT_V2 = "cognexus-issuing-certificate-v2"
+_DEPLOYMENT_CERT_FORMAT_V2 = "cognexus-licence-certificate-v2"
+_V2_ALGORITHMS = ("ed25519", "ml-dsa-87")
 
 # Canonical body fields (must match the server's audit_scribe._leaf_body order-
 # independently; sort_keys makes order irrelevant).
@@ -619,8 +640,16 @@ def _load_public_keys(keys: list[dict[str, Any]]):
 
 
 def _verify_sig(pubkey, signed_hash_hex: str, sig_b64: str) -> bool:
+    """Ed25519 only.  Leaves, seals, manifests, handovers and v1 certificates
+    are Ed25519 by format, and a key of another type also answers
+    ``verify(signature, data)`` (Ed448 always did; ML-DSA does in a library
+    that has it).  So the key's type is checked, and a key of any other type
+    verifies nothing, whatever it would say to the signature."""
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+    if not isinstance(pubkey, Ed25519PublicKey):
+        return False
     try:
         sig = base64.urlsafe_b64decode(sig_b64 + "==")
         pubkey.verify(sig, signed_hash_hex.encode("ascii"))
@@ -701,17 +730,34 @@ def _root_pin_set(value: Union[str, Iterable[str], None]) -> tuple[str, ...]:
 def matched_root_fingerprint(certs: dict[str, Any],
                              root_fingerprint: Union[str, Iterable[str], None],
                              ) -> Optional[str]:
-    """The pinned fingerprint the chain's root public key has, or ``None``.
+    """The pinned fingerprint a root the section carries has, or ``None``.
 
     After a re-root the pinned set holds more than one root; this names the
     one a chain :func:`validated_deployment_certificates` accepted reached.
+    A section may carry two roots, a v1 key (``root_public_key_pem``) and a
+    hybrid key list (``root_keys``): the answer is then the pinned one that
+    comes last in the pinned order, the current pin when it is there.
     """
-    root_pem = certs.get("root_public_key_pem") if isinstance(certs, dict) else None
     pins = _root_pin_set(root_fingerprint)
-    if not root_pem or not pins:
+    if not isinstance(certs, dict) or not pins:
         return None
-    actual = _pem_fingerprint(root_pem)
-    return actual if actual in pins else None
+    carried = set()
+    if certs.get("root_public_key_pem"):
+        carried.add(_pem_fingerprint(certs["root_public_key_pem"]))
+    if certs.get("root_keys"):
+        carried.add(root_keys_fingerprint(certs["root_keys"]))
+    return _latest_pinned(carried, pins)
+
+
+def _latest_pinned(fingerprints: Iterable[Optional[str]],
+                   pins: tuple[str, ...]) -> Optional[str]:
+    """Of *fingerprints*, the one that comes last in *pins* (retired roots
+    first, the current pin last), or ``None`` when none is pinned."""
+    found = set(fingerprints)
+    for pin in reversed(pins):
+        if pin in found:
+            return pin
+    return None
 
 
 def _retired_root_note(fingerprint: str) -> str:
@@ -840,36 +886,264 @@ def _cert_sig_ok(record: dict[str, Any], issuer_pem: str) -> bool:
     return _verify_sig(pub, _cert_signed_hash(record), record.get("sig") or "")
 
 
-def validated_deployment_certificates(
-    certs: dict[str, Any], root_fingerprint: Union[str, Iterable[str], None],
-) -> tuple[list[dict[str, Any]], Optional[str], int, list[str]]:
-    """Deployment certificates that chain to a pinned Evidence Root.
+# -- hybrid (v2) records: Ed25519 and ML-DSA-87, both required ---------------
 
-    *root_fingerprint* is one fingerprint or the whole pinned set (see
-    :func:`pinned_root_fingerprints`); the chain's root may be any of them,
-    and :func:`matched_root_fingerprint` says which one it was.
 
-    Returns ``(certificates, blocking_reason, checked, notes)`` —
-    ``blocking_reason`` is ``None`` when at least one certificate chains, and
-    otherwise says why none did, in the caller's own words ("no certificate
-    chain in bundle" versus "the attestation names no certificate").
+def _mldsa87_public_key_type():
+    """The library's ML-DSA-87 public key type, or ``None`` when the installed
+    ``cryptography`` has no ML-DSA (or is absent)."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey
+    except Exception:
+        return None
+    return MLDSA87PublicKey
 
-    Shared with ``artzain.licence`` on purpose. The *wire formats* are
-    deliberately implemented twice so the cross-package tests catch drift, but
-    trust evaluation is not a format: two copies of it would drift into two
-    different answers to "does this chain to the root", and only one of them
-    would be right.
+
+def mldsa_available() -> bool:
+    """Can this install check a hybrid (v2) certificate chain?"""
+    return _mldsa87_public_key_type() is not None
+
+
+_NO_MLDSA_REASON = ("the installed cryptography has no ML-DSA, so the hybrid "
+                    "certificate chain was not checked")
+
+
+def _v2_typed_key(alg: Any, pem: Any):
+    """The key *pem* holds when its type is the one *alg* names, else ``None``.
+
+    The label decides how a key is used and the key has to be of that type:
+    a key is never used as whatever it loads as.
     """
-    checked = 0
+    key = _load_one_key(pem) if isinstance(pem, str) and pem else None
+    if key is None:
+        return None
+    if alg == "ed25519":
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        return key if isinstance(key, Ed25519PublicKey) else None
+    if alg == "ml-dsa-87":
+        kind = _mldsa87_public_key_type()
+        return key if kind is not None and isinstance(key, kind) else None
+    return None
+
+
+def _v2_key_list_problem(keys: Any) -> Optional[str]:
+    """Why *keys* cannot be a v2 issuer's key list, or ``None`` when it can:
+    exactly one key for each required algorithm, sorted by algorithm, each of
+    the type its label names, and no algorithm this verifier does not know."""
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, dict) for k in keys):
+        return "not a list of key entries"
+    algs = [k.get("alg") for k in keys]
+    for alg in algs:
+        if not isinstance(alg, str) or alg not in _V2_ALGORITHMS:
+            return f"algorithm {alg!r} is not one this verifier knows"
+    for alg in _V2_ALGORITHMS:
+        if algs.count(alg) == 0:
+            return f"no {alg} key"
+        if algs.count(alg) > 1:
+            return f"more than one {alg} key"
+    if algs != list(_V2_ALGORITHMS):
+        return "the keys are not sorted by algorithm"
+    for entry in keys:
+        if _v2_typed_key(entry["alg"], entry.get("public_key")) is None:
+            return f"the {entry['alg']} entry does not hold a key of that type"
+    return None
+
+
+def root_keys_fingerprint(root_keys: Any) -> Optional[str]:
+    """The 64-hex fingerprint of a hybrid Evidence Root, or ``None`` when
+    *root_keys* is not a list of ``{"alg", "public_key"}`` entries.
+
+    It is the SHA-256 of an ASCII text: the root record's format string, then
+    one line for each key, sorted by algorithm, ``<alg>:<SHA-256 of that
+    key's canonical PEM>``, every line ending in a line feed.  ``sha256sum``
+    of a file holding that text gives the same value.  A v1 root's
+    fingerprint is the hash of its PEM, so the two kinds of pin share one
+    pinned set and cannot be made to collide short of a SHA-256 preimage.
+    """
+    if not isinstance(root_keys, list) or not root_keys or not all(
+            isinstance(entry, dict)
+            and isinstance(entry.get("alg"), str)
+            and isinstance(entry.get("public_key"), str)
+            for entry in root_keys):
+        return None
+    lines = [_ROOT_RECORD_FORMAT_V2] + [
+        f"{entry['alg']}:{_pem_fingerprint(entry['public_key'])}"
+        for entry in sorted(root_keys, key=lambda k: k["alg"])]
+    try:
+        return hashlib.sha256("".join(line + "\n" for line in lines).encode("ascii")).hexdigest()
+    except UnicodeError:
+        return None
+
+
+def _v2_signed_message(record: dict[str, Any]) -> bytes:
+    """What every algorithm signs in a v2 record: the ASCII hex of the SHA-384
+    of the canonical body, the record without its ``signatures`` member."""
+    body = {k: v for k, v in record.items() if k != "signatures"}
+    return hashlib.sha384(_canonical(body)).hexdigest().encode("ascii")
+
+
+_V2_SIGNATURE_MEMBERS = frozenset({"alg", "key_id", "sig"})
+
+
+def _v2_signatures_problem(record: Any, issuer_keys: Any) -> Optional[str]:
+    """Why *record*'s ``signatures`` do not satisfy *issuer_keys*, or ``None``.
+
+    The issuer's key list decides what is required.  There is exactly one
+    entry for each issuer key, matched on ``alg`` and ``key_id``, and no
+    other entry; the entries are sorted by ``alg``; and every one verifies,
+    as its own algorithm, under the issuer key of that algorithm (ML-DSA
+    with the record's ``format`` as its context).  One valid signature out
+    of two is a refusal.
+    """
+    problem = _v2_key_list_problem(issuer_keys)
+    if problem:
+        return f"issuer keys: {problem}"
+    fmt = record.get("format") if isinstance(record, dict) else None
+    if not isinstance(fmt, str) or not fmt or not fmt.isascii() or len(fmt) > 255:
+        return "the record names no usable format"
+    entries = record.get("signatures")
+    if not isinstance(entries, list):
+        return "the record carries no signatures list"
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != _V2_SIGNATURE_MEMBERS
+                or not all(isinstance(entry[m], str) for m in _V2_SIGNATURE_MEMBERS)):
+            return "a signatures entry is not {alg, key_id, sig}"
+    expected = [(k["alg"], _pem_key_id(k["public_key"])) for k in issuer_keys]
+    found = [(e["alg"], e["key_id"]) for e in entries]
+    for alg, key_id in expected:
+        if found.count((alg, key_id)) == 0:
+            return f"no {alg} signature by issuer key {key_id}"
+        if found.count((alg, key_id)) > 1:
+            return f"more than one {alg} signature by issuer key {key_id}"
+    for alg, key_id in found:
+        if (alg, key_id) not in expected:
+            return f"a signature ({alg}, key {key_id}) matches no issuer key"
+    if found != expected:
+        return "the signatures are not sorted by algorithm"
+    message = _v2_signed_message(record)
+    for key, entry in zip(issuer_keys, entries):
+        if not _v2_verify_as(key["alg"], key["public_key"], entry["sig"], message, fmt):
+            return f"the {key['alg']} signature does not verify"
+    return None
+
+
+def _v2_verify_as(alg: str, public_key_pem: str, sig_b64: str,
+                  message: bytes, context: str) -> bool:
+    """One signature, checked as *alg* under a key of *alg*'s type."""
+    from cryptography.exceptions import InvalidSignature
+
+    key = _v2_typed_key(alg, public_key_pem)
+    if key is None:
+        return False
+    try:
+        sig = base64.urlsafe_b64decode(sig_b64 + "==")
+        if alg == "ed25519":
+            key.verify(sig, message)
+        else:
+            key.verify(sig, message, context.encode("ascii"))
+        return True
+    except (InvalidSignature, Exception):
+        return False
+
+
+def accepted_v2_issuing_certificates(
+    certs: dict[str, Any], root_fingerprint: Union[str, Iterable[str], None],
+) -> tuple[list[dict[str, Any]], Optional[str], list[str]]:
+    """The v2 issuing certificates in *certs* that a pinned hybrid root signed.
+
+    Returns ``(certificates, blocking_reason, notes)``.  A certificate is
+    accepted when it has the v2 format, names the root by its fingerprint,
+    carries a verifying signature of each root key, and its own
+    ``public_keys`` are a key list this verifier can use.  A v1 issuing
+    certificate is never in the answer: the versions do not mix.
+    """
     notes: list[str] = []
-    root_pem = certs.get("root_public_key_pem")
-    if not root_pem:
-        return [], "no Evidence Root public key supplied", checked, notes
+    root_keys = certs.get("root_keys") if isinstance(certs, dict) else None
+    if not root_keys:
+        return [], "no hybrid Evidence Root keys supplied", notes
     pins = _root_pin_set(root_fingerprint)
     if not pins:
         return [], ("no Evidence Root fingerprint pinned (pre-ceremony "
-                    "verifier)"), checked, notes
-    if _pem_fingerprint(root_pem) not in pins:
+                    "verifier)"), notes
+    if not mldsa_available():
+        return [], _NO_MLDSA_REASON, notes
+    problem = _v2_key_list_problem(root_keys)
+    if problem:
+        return [], f"the hybrid Evidence Root keys are refused: {problem}", notes
+    fingerprint = root_keys_fingerprint(root_keys)
+    if fingerprint not in pins:
+        return [], ("root keys fingerprint mismatch for the pinned Evidence "
+                    "Root"), notes
+
+    issuers: list[dict[str, Any]] = []
+    for cert in certs.get("issuing_certificates") or []:
+        if not isinstance(cert, dict):
+            continue
+        if cert.get("format") != _ISSUING_CERT_FORMAT_V2 or cert.get("format_version") != 2:
+            continue
+        if not isinstance(cert.get("cert_id"), str) or not cert.get("cert_id"):
+            continue
+        if cert.get("issuer_root_fingerprint") != fingerprint:
+            continue
+        problem = (_v2_signatures_problem(cert, root_keys)
+                   or _v2_key_list_problem(cert.get("public_keys")))
+        if problem:
+            notes.append(
+                f"issuing certificate {cert.get('cert_id')} refused: {problem}")
+            continue
+        issuers.append(cert)
+    if not issuers:
+        return [], "no valid issuing certificate chains to the root", notes
+    return issuers, None, notes
+
+
+_Chain = tuple[list[tuple[dict[str, Any], str]], Optional[str], int, list[str]]
+
+
+def _v2_chain(certs: dict[str, Any], pins: tuple[str, ...]) -> _Chain:
+    """The hybrid chain under ``root_keys``: the design note's section 6."""
+    issuers, reason, notes = accepted_v2_issuing_certificates(certs, pins)
+    if reason is not None:
+        return [], reason, 0, notes
+    checked = len(issuers)
+    fingerprint = root_keys_fingerprint(certs.get("root_keys")) or ""
+
+    # Deployment certificates: named issuer, valid when the certificate was
+    # issued (the v1 issuance rule), both of the issuer's keys signed it.
+    deploy: list[tuple[dict[str, Any], str]] = []
+    for cert in certs.get("deployment_certificates") or []:
+        if not isinstance(cert, dict):
+            continue
+        if cert.get("format") != _DEPLOYMENT_CERT_FORMAT_V2 or cert.get("format_version") != 2:
+            continue
+        nb = _parse_ts(cert.get("not_before"))
+        na = _parse_ts(cert.get("not_after"))
+        if nb is None or na is None:
+            continue
+        for issuer in issuers:
+            inb = _parse_ts(issuer.get("not_before"))
+            ina = _parse_ts(issuer.get("not_after"))
+            if (cert.get("issuer_cert_id") == issuer.get("cert_id")
+                    and inb is not None and ina is not None
+                    and inb <= nb <= ina
+                    and _v2_signatures_problem(cert, issuer.get("public_keys")) is None):
+                checked += 1
+                deploy.append((cert, fingerprint))
+                break
+    if not deploy:
+        return [], ("no valid deployment certificate (bad signature or "
+                    "validity)"), checked, notes
+    return deploy, None, checked, notes
+
+
+def _v1_chain(certs: dict[str, Any], pins: tuple[str, ...]) -> _Chain:
+    """The Ed25519 chain under ``root_public_key_pem``."""
+    checked = 0
+    notes: list[str] = []
+    root_pem = certs.get("root_public_key_pem")
+    fingerprint = _pem_fingerprint(root_pem)
+    if fingerprint not in pins:
         return [], ("root public key fingerprint mismatch for the pinned "
                     "Evidence Root"), checked, notes
     root_key_id = _pem_key_id(root_pem)
@@ -896,7 +1170,7 @@ def validated_deployment_certificates(
     # certificate was issued (its not_before) — the issuing window bounds
     # issuance, not later leaf-signing (air-gapped certs never go stale
     # because the online issuer rotated).
-    deploy: list[dict[str, Any]] = []
+    deploy: list[tuple[dict[str, Any], str]] = []
     for cert in certs.get("deployment_certificates") or []:
         if not isinstance(cert, dict):
             continue
@@ -914,12 +1188,99 @@ def validated_deployment_certificates(
                     and inb <= nb <= ina
                     and _cert_sig_ok(cert, issuer.get("public_key") or "")):
                 checked += 1
-                deploy.append(cert)
+                deploy.append((cert, fingerprint))
                 break
     if not deploy:
         return [], ("no valid deployment certificate (bad signature or "
                     "validity)"), checked, notes
     return deploy, None, checked, notes
+
+
+def _carries_records(certs: dict[str, Any], formats: tuple[str, ...]) -> bool:
+    return any(isinstance(cert, dict) and cert.get("format") in formats
+               for name in ("issuing_certificates", "deployment_certificates")
+               for cert in certs.get(name) or [])
+
+
+def _validated_chains(
+    certs: dict[str, Any], root_fingerprint: Union[str, Iterable[str], None],
+) -> _Chain:
+    """:func:`validated_deployment_certificates`, with each certificate paired
+    with the fingerprint of the pinned root it chains to.
+
+    The section's roots pick the chains: ``root_public_key_pem`` the Ed25519
+    one, ``root_keys`` the hybrid one.  Each certificate's ``format`` puts it
+    in one chain and no other, so a v2 certificate never rests on a v1
+    issuer or root, nor the reverse.  A section that carries both roots (an
+    export that spans a re-root) is checked under both, and a certificate
+    either chain accepts is accepted.
+    """
+    root_pem = certs.get("root_public_key_pem")
+    root_keys = certs.get("root_keys")
+    if not root_pem and not root_keys:
+        return [], "no Evidence Root public key supplied", 0, []
+    pins = _root_pin_set(root_fingerprint)
+    if not pins:
+        return [], ("no Evidence Root fingerprint pinned (pre-ceremony "
+                    "verifier)"), 0, []
+    chains: list[tuple[str, tuple[str, ...], _Chain]] = []
+    if root_pem:
+        chains.append(("Ed25519 chain",
+                       (_ISSUING_CERT_FORMAT, _DEPLOYMENT_CERT_FORMAT),
+                       _v1_chain(certs, pins)))
+    if root_keys:
+        chains.append(("hybrid chain",
+                       (_ISSUING_CERT_FORMAT_V2, _DEPLOYMENT_CERT_FORMAT_V2),
+                       _v2_chain(certs, pins)))
+
+    accepted: list[tuple[dict[str, Any], str]] = []
+    checked = 0
+    notes: list[str] = []
+    for _label, _formats, (pairs, _reason, count, chain_notes) in chains:
+        accepted.extend(pairs)
+        checked += count
+        notes.extend(chain_notes)
+    failed = [(label, formats, chain[1]) for label, formats, chain in chains
+              if chain[1] is not None]
+    if accepted:
+        # One chain held.  The other is named when the section carries
+        # records of its version, so a record it would have covered is not
+        # left without its reason.
+        notes.extend(f"{label}: {reason}" for label, formats, reason in failed
+                     if _carries_records(certs, formats))
+        return accepted, None, checked, notes
+    if len(chains) == 1:
+        return [], failed[0][2], checked, notes
+    return [], ("no certificate chains to a pinned Evidence Root ("
+                + "; ".join(f"{label}: {reason}" for label, _f, reason in failed)
+                + ")"), checked, notes
+
+
+def validated_deployment_certificates(
+    certs: dict[str, Any], root_fingerprint: Union[str, Iterable[str], None],
+) -> tuple[list[dict[str, Any]], Optional[str], int, list[str]]:
+    """Deployment certificates that chain to a pinned Evidence Root.
+
+    *root_fingerprint* is one fingerprint or the whole pinned set (see
+    :func:`pinned_root_fingerprints`); the chain's root may be any of them,
+    and :func:`matched_root_fingerprint` says which one it was.
+
+    Returns ``(certificates, blocking_reason, checked, notes)`` —
+    ``blocking_reason`` is ``None`` when at least one certificate chains, and
+    otherwise says why none did, in the caller's own words ("no certificate
+    chain in bundle" versus "the attestation names no certificate").
+
+    A v1 certificate chains to ``root_public_key_pem`` and a hybrid (v2) one
+    to ``root_keys``; see :func:`_validated_chains`.
+
+    Shared with ``artzain.licence`` on purpose. The *wire formats* are
+    deliberately implemented twice so the cross-package tests catch drift, but
+    trust evaluation is not a format: two copies of it would drift into two
+    different answers to "does this chain to the root", and only one of them
+    would be right.
+    """
+    pairs, reason, checked, notes = _validated_chains(certs, root_fingerprint)
+    return [cert for cert, _root in pairs], reason, checked, notes
 
 
 def _check_rotations(res: VerifyResult, rotations: list[dict[str, Any]],
@@ -1105,18 +1466,24 @@ def _evaluate_attestation(
         return self_attested(
             "no Evidence Root fingerprint pinned (pre-ceremony verifier)")
 
-    deploy, reason, checked, notes = validated_deployment_certificates(
-        certs, root_fingerprints)
+    deploy, reason, checked, notes = _validated_chains(certs, root_fingerprints)
     res.certificates_checked += checked
     res.attestation_reasons.extend(notes)
     if reason is not None:
         return self_attested(reason)
-    # The pinned root this chain reached is the one the result names from
-    # here on, whatever the verdict below.
-    matched = matched_root_fingerprint(certs, root_fingerprints)
-    if matched is not None:
-        res.evidence_root_fingerprint = matched
-        res.evidence_root_retired = matched in retired_roots
+
+    def name_root(reached: Iterable[str]) -> None:
+        matched = _latest_pinned(reached, root_fingerprints)
+        if matched is not None:
+            res.evidence_root_fingerprint = matched
+            res.evidence_root_retired = matched in retired_roots
+
+    # The pinned root an accepted certificate reached is the one the result
+    # names from here on, whatever the verdict below.  A section that carries
+    # two chains (an export that spans a re-root) names the later pin.
+    name_root(root for _cert, root in deploy)
+    #: The roots of the certificates that actually covered a record.
+    used: set[str] = set()
 
     # Coverage: every leaf and seal must be signed by a certified key, valid
     # at the record's signing time.  Compare the actual key bytes the
@@ -1130,14 +1497,19 @@ def _evaluate_attestation(
         actual_pem = pem_by_kid.get(kid)
         if not actual_pem or ts is None:
             return False
-        for cert in deploy:
+        reached = []
+        for cert, root in deploy:
             if _canonical_pem(cert.get("public_key") or "") != actual_pem:
                 continue
             nb = _parse_ts(cert.get("not_before"))
             na = _parse_ts(cert.get("not_after"))
             if nb is not None and na is not None and nb <= ts <= na:
-                return True
-        return False
+                reached.append(root)
+        if not reached:
+            return False
+        # A record two chains cover is counted under the later pin.
+        used.add(_latest_pinned(reached, root_fingerprints) or reached[0])
+        return True
 
     for leaf in leaves:
         if not covered(leaf.get("signer_key_id"), _parse_ts(leaf.get("created_at"))):
@@ -1161,11 +1533,12 @@ def _evaluate_attestation(
     # does), but without a time window — the manifest is generated at export,
     # not at leaf-signing time, so it legitimately post-dates the window.
     signer_pem = pem_by_kid.get(manifest_signer_kid)
-    if not signer_pem or not any(
-            _canonical_pem(c.get("public_key") or "") == signer_pem
-            for c in deploy):
+    signer_roots = [root for cert, root in deploy
+                    if signer_pem and _canonical_pem(cert.get("public_key") or "") == signer_pem]
+    if not signer_roots:
         return self_attested(
             "manifest signer is not a certified deployment key")
+    used.add(_latest_pinned(signer_roots, root_fingerprints) or signer_roots[0])
 
     # WS-4 content-substitution fix (decision: REQUIRE the digest). The manifest
     # signer's committed range/counts bind only the endpoints and totals; on a
@@ -1179,8 +1552,14 @@ def _evaluate_attestation(
             "no leaves_digest, so the exact leaf set is not bound")
 
     res.attestation = "ATTESTED"
-    if res.evidence_root_retired and res.evidence_root_fingerprint:
-        res.attestation_reasons.append(_retired_root_note(res.evidence_root_fingerprint))
+    # The result names the latest pinned root a record was certified under,
+    # and says so for every retired root that certified one: in an export
+    # that spans a re-root that is the current root, with the note for the
+    # other.
+    name_root(used)
+    for pin in root_fingerprints:
+        if pin in used and pin in retired_roots:
+            res.attestation_reasons.append(_retired_root_note(pin))
 
 
 # ---------------------------------------------------------------------------

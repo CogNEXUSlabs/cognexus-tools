@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 LOCK = HERE / "openshell.lock"
 OUT = HERE / "openshell"
 #: The only place a build may come from: a release of NVIDIA's OpenShell.
-_FROM = re.compile(r"https://github\.com/NVIDIA/OpenShell/releases/download/v(\d+\.\d+\.\d+)/")
+_FROM = re.compile(r"https://github\.com/ai-openshell/openshell/releases/download/v(\d+\.\d+\.\d+)/")
 _LINE = re.compile(r"([0-9a-f]{64})  (openshell-(?:x86_64|aarch64)-unknown-linux-musl\.tar\.gz)")
 
 

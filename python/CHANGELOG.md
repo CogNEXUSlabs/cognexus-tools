@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.6.73
+
+### Changed
+
+- **OpenShell's packages are fetched from `github.com/ai-openshell/openshell`.**
+  OpenShell's repository moved there from `github.com/NVIDIA/OpenShell`, and
+  `artzain connect openshell up --install-openshell` asked the old address
+  and followed GitHub's redirect. The packages and their pinned SHA-256
+  values are the same. This release changes that address and nothing else.
+- **The offline verifier reads hybrid certificate chains.** A chain in the
+  `-v2` formats hangs from `root_keys`, an Ed25519 key and an ML-DSA-87 key,
+  and each certificate in it carries a `signatures` list. `artzain audit
+  verify` and the licence commands accept such a certificate only when the
+  signature of every key its issuer holds is there and verifies. A v1 chain
+  under `root_public_key_pem` reads as before, the two versions never mix
+  inside one chain, and a `certificates.json` may carry both. No hybrid root
+  is pinned yet, so no bundle changes its verdict with this release.
+- **Checking a hybrid chain needs a `cryptography` that has ML-DSA.** With
+  an older one the chain is reported as not checked and the bundle reads
+  `VERIFIED, SELF-ATTESTED`, with that reason, as it does with no
+  `cryptography` at all. It is never a failure.
+- **`artzain.licence.root_signed_issuers_v2`** returns the hybrid issuing
+  certificates a pinned root signed. `root_signed_issuer_keys` returns the
+  keys of v1 issuing certificates only.
+
+### Fixed
+
+- **A signature verifies under an Ed25519 key and no other.** The verifier
+  called `verify` on whatever key a PEM loaded as, so a leaf, a seal, a
+  manifest, a certificate or an attestation signed with a key of another
+  type (Ed448, or ML-DSA where the library has it) was read as signed. The
+  key's type is now checked, and such a record fails its signature.
+- **A certificate request carries an Ed25519 key.** `artzain licence
+  request` refuses a public key of any other type, which the issuer would
+  refuse in turn.
+
 ## 0.6.72
 
 ### Fixed

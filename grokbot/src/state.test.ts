@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FetchLike } from "./client.js";
 import {
@@ -245,5 +245,135 @@ describe("announce skip window", () => {
     expect(announceIsFresh({ last_announce_at: at }, start + ANNOUNCE_TTL_MS - 1)).toBe(true);
     expect(announceIsFresh({ last_announce_at: at }, start + ANNOUNCE_TTL_MS)).toBe(false);
     expect(announceIsFresh(undefined, start)).toBe(false);
+  });
+});
+
+/**
+ * A writer that finds the lock taken, or its rename refused, waits a few
+ * milliseconds and tries again. A command that waits for the write must be
+ * kept up by that wait: `grokbot-artzain` has no other work then, and Node
+ * ends a process whose only timer does not hold it, with exit code 13 and
+ * no verdict (ledger row 288). The enroll record written beside a decision
+ * is the one write nothing waits for, and it must not hold the process
+ * after the verdict.
+ */
+describe("a write that waits its turn", () => {
+  const LOCK_WAIT_MS = 5;
+  const RENAME_WAIT_MS = 2;
+
+  /**
+   * Whether each wait of `ms` made during `run` holds the process. `run` is
+   * given `waited`, which settles once the first such wait has been made.
+   */
+  async function waitsHold(ms: number, run: (waited: Promise<void>) => Promise<void>): Promise<boolean[]> {
+    const real = globalThis.setTimeout;
+    const holds: boolean[] = [];
+    let seen = (): void => {};
+    const waited = new Promise<void>((resolve) => (seen = resolve));
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, delay?: number) => {
+      const timer = real(fn, delay);
+      // Read after the writer has had its say about the timer it just set.
+      if (delay === ms) {
+        queueMicrotask(() => {
+          holds.push(timer.hasRef());
+          seen();
+        });
+      }
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      await run(waited);
+    } finally {
+      spy.mockRestore();
+    }
+    return holds;
+  }
+
+  /**
+   * The lock is let go by moving the file away, not by removing it: Windows
+   * refuses to create a file at the instant it is being removed, with EPERM
+   * where a waiter expects EEXIST.
+   */
+  async function letGo(lock: string): Promise<void> {
+    await rename(lock, `${lock}.let-go`).catch(() => {});
+  }
+
+  /** The same, for a write that finds the state file's lock taken until it has waited once. */
+  async function lockWaitsHold(write: () => Promise<void>): Promise<boolean[]> {
+    const lock = join(dir, ".state.lock");
+    await writeFile(lock, "", "utf8");
+    return waitsHold(LOCK_WAIT_MS, async (waited) => {
+      const writing = write();
+      await waited;
+      await letGo(lock);
+      await writing;
+    });
+  }
+
+  function refuseTwice(): void {
+    let calls = 0;
+    setReplaceForTests(async (src, dest) => {
+      calls += 1;
+      if (calls < 3) {
+        const err = new Error("busy") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      await rename(src, dest);
+    }, 1_000);
+  }
+
+  const scope = announceScope("https://engine.example", KEY);
+  const WAITED_FOR: Array<[string, () => Promise<void>]> = [
+    ["a declared agent id", () => recordDeclaredAgent(scope, "dr eggbot", new Date())],
+    ["an announce", () => recordAnnounces([announceStateKey("https://engine.example", KEY, "ops-desk", "bot")], new Date())],
+    ["an enroll", () => recordEnroll(slot(), currentCliVersion(), new Date())],
+  ];
+
+  it.each(WAITED_FOR)("holds the process while %s waits for the lock, and writes it", async (_what, write) => {
+    const holds = await lockWaitsHold(write);
+
+    expect(holds.length).toBeGreaterThan(0);
+    expect(holds).not.toContain(false);
+    expect(await saved()).not.toBeNull();
+  });
+
+  it("does not hold the process for an enroll record written beside a decision", async () => {
+    const holds = await lockWaitsHold(() =>
+      recordEnroll(slot(), currentCliVersion(), new Date(), { background: true }),
+    );
+
+    expect(holds.length).toBeGreaterThan(0);
+    expect(holds).not.toContain(true);
+    // Given the time, it is written all the same.
+    expect((await saved())?.entries[slot()]?.cli_version).toBe(currentCliVersion());
+  });
+
+  it("holds the process while a refused rename is tried again, unless told nothing waits for it", async () => {
+    const to = join(dir, "state.json");
+    for (const background of [false, true]) {
+      const from = join(dir, `new-${background}.json`);
+      await writeFile(from, "{}\n", "utf8");
+      refuseTwice();
+
+      const holds = await waitsHold(RENAME_WAIT_MS, () => replaceFile(from, to, { background }));
+
+      expect(holds).toEqual([!background, !background]);
+    }
+  });
+
+  it("records an enroll the gate made beside a decision without holding the process", async () => {
+    await writeFile(join(dir, ".state.lock"), "", "utf8");
+    const holds = await waitsHold(LOCK_WAIT_MS, async (waited) => {
+      await gateToolCall(CFG, { toolName: "exec" }, countingAllow());
+      await waited;
+      await letGo(join(dir, ".state.lock"));
+      await settleEnrollForTests();
+    });
+
+    expect(enrolls).toBe(1);
+    expect(holds.length).toBeGreaterThan(0);
+    expect(holds).not.toContain(true);
+    expect((await saved())?.entries[slot()]?.cli_version).toBe(currentCliVersion());
   });
 });
