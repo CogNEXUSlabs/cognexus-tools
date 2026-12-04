@@ -244,12 +244,23 @@ export function announceIsFresh(
   return nowMs - at < ttlMs;
 }
 
-function pause(ms: number): Promise<void> {
+/**
+ * How a write waits when it has to try again. A command waits for most
+ * writes before it gives its exit code, and nothing else may be in flight
+ * then, so the wait itself has to keep the process up: Node ends a process
+ * whose only timer does not hold it, and `grokbot-artzain` then exits with
+ * code 13 and no verdict. `background` is for the write nothing waits for,
+ * the enroll record made beside a decision: its wait must not keep the
+ * process up after the verdict, and ends with the process.
+ */
+export interface WriteWait {
+  background?: boolean;
+}
+
+function pause(ms: number, wait: WriteWait | undefined): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
-    // A retry must not keep the process up after the verdict. The CLI cuts
-    // telemetry off; this wait ends with it.
-    timer.unref?.();
+    if (wait?.background) timer.unref?.();
   });
 }
 
@@ -261,7 +272,7 @@ function errno(err: unknown): string {
  * Move `from` over `to`. On Windows a refusal is tried again for a few
  * seconds. Whatever fails, `from` is removed and `to` is as it was.
  */
-export async function replaceFile(from: string, to: string): Promise<void> {
+export async function replaceFile(from: string, to: string, wait?: WriteWait): Promise<void> {
   const deadline = Date.now() + (retryMsOverride ?? REPLACE_RETRY_MS);
   const move = renameOverride ?? rename;
   try {
@@ -273,7 +284,7 @@ export async function replaceFile(from: string, to: string): Promise<void> {
         const code = errno(err);
         const refused = code === "EPERM" || code === "EACCES" || code === "EBUSY";
         if (!refused || Date.now() >= deadline) throw err;
-        await pause(REPLACE_RETRY_INTERVAL_MS);
+        await pause(REPLACE_RETRY_INTERVAL_MS, wait);
       }
     }
   } catch (err) {
@@ -303,7 +314,7 @@ async function writePrivate(path: string, data: string): Promise<void> {
   }
 }
 
-async function withStateLock<T>(dir: string, body: () => Promise<T>): Promise<T> {
+async function withStateLock<T>(dir: string, wait: WriteWait | undefined, body: () => Promise<T>): Promise<T> {
   const lock = join(dir, ".state.lock");
   const deadline = Date.now() + 2_000;
   for (;;) {
@@ -319,7 +330,7 @@ async function withStateLock<T>(dir: string, body: () => Promise<T>): Promise<T>
       } catch {
         /* the holder removed it, or another waiter did */
       }
-      await pause(5);
+      await pause(5, wait);
     }
   }
   try {
@@ -350,9 +361,9 @@ async function ensureStateDir(): Promise<string> {
  * Merge one edit into the file. A lock keeps two writers from each saving
  * a copy that lacks the other. Throws when the file cannot be written.
  */
-async function updateState(edit: (state: EnrollState) => void): Promise<void> {
+async function updateState(edit: (state: EnrollState) => void, wait?: WriteWait): Promise<void> {
   const dir = await ensureStateDir();
-  await withStateLock(dir, async () => {
+  await withStateLock(dir, wait, async () => {
     const current = await readEnrollState();
     const state: EnrollState = {
       entries: { ...(current?.entries ?? {}) },
@@ -364,19 +375,21 @@ async function updateState(edit: (state: EnrollState) => void): Promise<void> {
       temp,
       `${JSON.stringify({ entries: state.entries, announces: state.announces }, null, 2)}\n`,
     );
-    await replaceFile(temp, stateFilePath());
+    await replaceFile(temp, stateFilePath(), wait);
   });
 }
 
 /**
  * Record one enroll, merged with the entries already in the file.
- * Throws when the file cannot be written; the gate swallows that.
+ * Throws when the file cannot be written; the gate swallows that. The gate
+ * passes `background`: its enroll runs beside the decision, and no one
+ * waits for the record.
  */
-export async function recordEnroll(key: string, version: string, at: Date): Promise<void> {
+export async function recordEnroll(key: string, version: string, at: Date, wait?: WriteWait): Promise<void> {
   const stamp = at.toISOString();
   await updateState((state) => {
     state.entries[key] = { last_enroll_at: stamp, cli_version: version };
-  });
+  }, wait);
 }
 
 /**

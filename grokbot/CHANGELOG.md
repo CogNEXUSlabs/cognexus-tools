@@ -8,6 +8,19 @@ From 0.1.10, a section starts with `Upgrade:` (`none`, `recommended` or
 be), then `### Added`, `### Fixed` and `### Changed`. One bullet says
 whether the command, the library or the skill text changed.
 
+## 0.1.14
+
+Upgrade: recommended
+Needs: no engine change. The skill text is unchanged apart from its two version lines; a saved skill can be compared again with `grokbot-artzain skill --check <path>`.
+
+### Fixed
+
+- **A decide the service allowed could end with exit code 13 and no verdict.** From 0.1.13 a decide under a name the service allows as declared records the name in `state.json` before it prints the verdict. The enroll that runs beside the decision writes its own record to that file, and the file has one lock. A decide whose allow arrived while enroll held the lock waited its turn on a timer that does not keep the process up, and with nothing else left to do Node ended the process there: nothing on stdout, `Warning: Detected unsettled top-level await` on stderr, exit code 13. A Bot reads any code but 0 as do not run, so it did not make a call the service had allowed, and the name was not recorded, so the next decide under it could end the same way. It showed on a host whose `state.json` folder did not exist yet, as on a Bot's first decide there: measured on Windows 11 against a local engine, 43 of 200 such decides in a new home ended so, and none of 200 in a home that already had the folder. `announce` records its names behind the same lock and ended the same way when another `grokbot-artzain` process held it. A write the command waits for now keeps the process up until it is done. The same wait is used when Windows refuses the rename of a new file and it is tried again, which `init` and `decide --queue` also wait for: read in the code, not seen to fail. The enroll record written beside a decision is unchanged: the exit does not wait for it.
+
+### Changed
+
+- **The command, the library, and the skill text:** the command changed; the library's `gateToolCall`, `handleBeforeToolCall` and MCP server did not; the skill text changed only in its two version lines.
+
 ## 0.1.13
 
 Upgrade: recommended

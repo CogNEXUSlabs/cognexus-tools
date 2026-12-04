@@ -20,7 +20,17 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -29,7 +39,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ENROLL_TIMEOUT_MS } from "./enroll.js";
 
@@ -232,8 +242,25 @@ interface Run {
   afterVerdictMs: number;
 }
 
-/** A home the child can write its enroll state into, not the real profile. */
-const cliHome = mkdtempSync(join(tmpdir(), "grokbot-cli-home-"));
+/**
+ * A home the child can write its state into, not the real profile. Each test
+ * gets its own, so it starts with no enroll, announce, profile or queued
+ * decision on record. One home for the whole file let a test's decide skip
+ * enroll whenever its origin was handed a port an earlier test's origin had
+ * enrolled on (ledger row 284).
+ */
+let cliHome = "";
+
+beforeEach(() => {
+  cliHome = mkdtempSync(join(tmpdir(), "grokbot-cli-home-"));
+});
+
+afterEach(async () => {
+  // Best effort, as for the compiled copy: a folder left behind fails nothing.
+  const home = cliHome;
+  cliHome = "";
+  if (home) await rm(home, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+});
 
 /** The environment a run gets: the CLI's own settings come only from its flags. */
 function cleanEnv(): NodeJS.ProcessEnv {
@@ -541,6 +568,64 @@ describe("grokbot-artzain decide, with enroll on", () => {
     expect(run.signal, run.stderr).toBeNull();
     expect(run.status, run.stderr).toBe(0);
     expect(run.stderr).toContain("artzain enroll refused: HTTP 403");
+    expect(run.afterVerdictMs).toBeLessThan(PROMPT_MS);
+  }, 45_000);
+});
+
+/**
+ * A decide skips enroll while the state file holds a fresh record for the
+ * same base URL, key and agent id. An origin here listens on whatever port
+ * the system hands it, and Linux draws that port at random, so now and then
+ * a test is given the port an earlier test's origin had. The record the
+ * earlier test left then stood for the later test's origin: its decide
+ * enrolled nothing, printed no enroll line, and ended as soon as it had the
+ * verdict (ledger row 284). These two tests share one address on purpose,
+ * which is the same thing without the luck.
+ */
+describe("grokbot-artzain decide, at an address an earlier test's origin had", () => {
+  let kept: Server | undefined;
+  let base = "";
+  let enroll: Answer = ALLOW;
+  const enrolls: string[] = [];
+
+  beforeAll(async () => {
+    kept = createServer((req, res) => {
+      req.resume().on("end", () => {
+        if (req.url !== "/api/v1/registry/enroll") return ALLOW(res);
+        enrolls.push(`${req.method} ${req.url}`);
+        enroll(res);
+      });
+    });
+    kept.keepAliveTimeout = KEEP_ALIVE_MS;
+    await new Promise<void>((resolve) => kept!.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(kept.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    kept?.closeAllConnections();
+    await new Promise<void>((resolve) => (kept ? kept.close(() => resolve()) : resolve()));
+  });
+
+  it("enrolls, and leaves the record that lets a later decide skip enroll", async () => {
+    enroll = ALLOW;
+
+    const run = await decide(base);
+
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain("artzain enroll ok");
+    const state = JSON.parse(readFileSync(announceStateFile(), "utf8")) as { entries: Record<string, unknown> };
+    expect(Object.keys(state.entries)).toHaveLength(1);
+  }, 45_000);
+
+  it("enrolls again in the next test, which starts with nothing on record", async () => {
+    enroll = SILENT;
+
+    const run = await decide(base);
+
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout).outcome).toBe("allow");
+    expect(run.stderr).toContain("artzain enroll failed");
+    expect(enrolls).toHaveLength(2);
     expect(run.afterVerdictMs).toBeLessThan(PROMPT_MS);
   }, 45_000);
 });
@@ -1433,6 +1518,47 @@ function announceStateFile(): string {
     : join(cliHome, ".config", "grokbot-artzain", "state.json");
 }
 
+/**
+ * How long `whileStateLocked` holds the state file's lock: many of a
+ * waiter's 5 ms turns, and well inside the 2 s after which a waiter gives up
+ * or takes a lock for abandoned.
+ */
+const LOCK_HELD_MS = 300;
+
+/**
+ * `answer`, given while another writer holds the state file's lock, which
+ * that writer lets go LOCK_HELD_MS later. The lock is taken as the request
+ * arrives, so it is fresh however long the child took to start. It is let
+ * go by moving the file away, not by removing it: Windows refuses to create
+ * a file at the instant another process is removing it, with EPERM where a
+ * waiter expects EEXIST, and a waiter that looks just then gives up its
+ * write.
+ */
+function whileStateLocked(answer: Answer): Answer {
+  return (res) => {
+    const lock = join(dirname(announceStateFile()), ".state.lock");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, "");
+    setTimeout(() => {
+      try {
+        renameSync(lock, `${lock}.let-go`);
+      } catch {
+        /* the child ended without waiting, and its home is gone with it */
+      }
+    }, LOCK_HELD_MS);
+    answer(res);
+  };
+}
+
+/** The agent ids the state file has on record, by name. */
+function recordedAgents(): string[] {
+  if (!existsSync(announceStateFile())) return [];
+  const state = JSON.parse(readFileSync(announceStateFile(), "utf8")) as {
+    announces?: Record<string, { agent?: string }>;
+  };
+  return Object.values(state.announces ?? {}).flatMap((row) => (row.agent ? [row.agent] : []));
+}
+
 describe("announce profiles", () => {
   it("announces the current profile and not the profile description", async () => {
     const root = sandRoot(["research-bot", "other-bot"], "research-bot");
@@ -1614,6 +1740,48 @@ describe("decide, an agent id that is not the announced one", () => {
     expect(second.status, second.stderr).toBe(2);
     expect(second.stderr).not.toContain("not a profile");
     expect((JSON.parse(second.stdout) as { notice?: string }).notice).toBeUndefined();
+  }, 45_000);
+
+  /**
+   * Remembering the id is a write to the state file, and the command waits
+   * for it before it prints the verdict. The file has one lock, and the
+   * enroll that runs beside the decision takes it for its own record. A
+   * decide whose allow arrived while enroll held the lock waited its turn on
+   * a timer that did not keep the process up, so the process ended there,
+   * with nothing on stdout and exit code 13, Node's code for a top-level
+   * await that never settled (ledger row 288). Here the lock is held from
+   * outside for LOCK_HELD_MS, which is that wait without the luck, and
+   * enroll is off so the command's own write is the only one waiting.
+   */
+  it("waits its turn for the state file when the service allowed the id as declared", async () => {
+    const root = sandRoot(["1cfbd6ab-4e2f-4c51-9a0e-6a1f2b3c4d5e", "7e9a0c12-3b4d-4f60-8a1b-2c3d4e5f6a7b"]);
+    const { base } = await origin(ALLOW, whileStateLocked(allowWith([registryVote([])])));
+
+    const run = await decideAs(base, root, {}, "--no-enroll", "--agent-did", "dr eggbot");
+
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).not.toContain("unsettled top-level await");
+    expect(JSON.parse(run.stdout)).toEqual({ outcome: "allow", decision_id: "d1", next_step: "run" });
+    expect(recordedAgents(), run.stderr).toEqual(["dr eggbot"]);
+  }, 45_000);
+
+  it("waits its turn for the state file to record an announce", async () => {
+    const root = sandRoot(["Mira"]);
+    const { base } = await origin(ALLOW, whileStateLocked(ALLOW));
+
+    const run = await runCli(
+      [
+        "announce", "--api-key", "cnx_cli_probe", "--base-url", base,
+        "--instance", "named-desk", "--agent-did", "named-bot",
+      ],
+      undefined,
+      { SAND_DATA_ROOT: root },
+    );
+
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).not.toContain("unsettled top-level await");
+    expect(run.stderr).not.toContain("could not record");
+    expect(recordedAgents(), run.stderr).toEqual(["named-bot"]);
   }, 45_000);
 
   it("keeps the warning when the allow says the id is not in the registry, and remembers nothing", async () => {

@@ -42,7 +42,6 @@ from artzain.audit_verify import (
     _normalised_root_fingerprint,
     _retired_root_note,
     _root_pin_set,
-    matched_root_fingerprint,
     validated_deployment_certificates,
 )
 
@@ -65,6 +64,9 @@ ANCHOR_REQUEST_FORMAT = "cognexus-anchor-request"
 ATTESTATION_FORMAT = "cognexus-usage-attestation"
 CSR_FORMAT = "cognexus-licence-csr"
 DEPLOYMENT_CERT_FORMAT = "cognexus-licence-certificate"
+#: The hybrid deployment certificate: signed by an Ed25519 key and an
+#: ML-DSA-87 key of its issuer, and chained to ``root_keys``.
+DEPLOYMENT_CERT_FORMAT_V2 = "cognexus-licence-certificate-v2"
 
 #: Mirrors ``security.attestation.ATTESTATION_FIELDS``. Enforced here too:
 #: the verifier is where the "counts and hashes only" boundary can actually be
@@ -110,6 +112,9 @@ def as_certificate_chain(doc: Any) -> dict[str, Any]:
     chain: dict[str, Any] = {}
     if doc.get("root_public_key_pem"):
         chain["root_public_key_pem"] = doc["root_public_key_pem"]
+    # A hybrid root travels as a key list. A document may carry both roots.
+    if isinstance(doc.get("root_keys"), list) and doc["root_keys"]:
+        chain["root_keys"] = list(doc["root_keys"])
     if isinstance(doc.get("issuing_certificates"), list):
         chain["issuing_certificates"] = list(doc["issuing_certificates"])
     deployment = []
@@ -117,7 +122,7 @@ def as_certificate_chain(doc: Any) -> dict[str, Any]:
         deployment.extend(doc["deployment_certificates"])
     if isinstance(doc.get("certificate"), dict):
         deployment.append(doc["certificate"])
-    if doc.get("format") == DEPLOYMENT_CERT_FORMAT:
+    if doc.get("format") in (DEPLOYMENT_CERT_FORMAT, DEPLOYMENT_CERT_FORMAT_V2):
         deployment.append(doc)
     if deployment:
         chain["deployment_certificates"] = deployment
@@ -144,17 +149,25 @@ def _crypto_available() -> bool:
 
 
 def _verify_sig(record: dict[str, Any], public_key_pem: str) -> Optional[bool]:
-    """``True``/``False``, or ``None`` when cryptography is unavailable."""
+    """``True``/``False``, or ``None`` when cryptography is unavailable.
+
+    Ed25519 only: an attestation and an anchor are Ed25519 by format, and a
+    key of another type verifies nothing, whatever it would say to the
+    signature.
+    """
     try:
         import base64
 
         from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         from cryptography.hazmat.primitives.serialization import load_pem_public_key
     except Exception:
         return None
     body = {k: v for k, v in record.items() if k not in ("sig", "signer_key_id")}
     try:
         pub = load_pem_public_key(public_key_pem.encode("ascii"))
+        if not isinstance(pub, Ed25519PublicKey):
+            return False
         sig = base64.urlsafe_b64decode((record.get("sig") or "") + "==")
         pub.verify(sig, _signed_hash(body).encode("ascii"))
         return True
@@ -275,13 +288,22 @@ def make_csr(*, install_id: str, public_key_pem: str,
         raise ValueError("public_key_pem must be a PEM public key "
                          "(-----BEGIN PUBLIC KEY-----)")
     try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
-        load_pem_public_key(_canonical_pem(pem).encode("ascii"))
+        key = load_pem_public_key(_canonical_pem(pem).encode("ascii"))
     except ImportError:
         pass  # stdlib-only install: the header check above is what we have
     except Exception as exc:
         raise ValueError(f"public_key_pem is not a usable public key: {exc}") from exc
+    else:
+        # A deployment's audit key is Ed25519, and a certificate is issued
+        # over no other: the issuer refuses the request, so refuse it here.
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError(
+                "public_key_pem must be an Ed25519 public key: a certificate "
+                "is issued over the deployment's Ed25519 audit key and no "
+                "other. Nothing has been written.")
 
     return {
         "format": CSR_FORMAT,
@@ -402,6 +424,13 @@ def root_signed_issuer_keys(certificates: Optional[dict[str, Any]],
     over loose, and the difference has to be visible: otherwise "anchors
     checked: 2" means the same whether CogNEXUS signed them or the reporting
     party did.
+
+    These are the keys of **v1** issuing certificates under
+    ``root_public_key_pem``, one Ed25519 PEM each, and a v1 anchor is checked
+    under one of them. A hybrid (v2) issuing certificate holds two keys and
+    none of them is ever returned here: a record signed by the Ed25519 half
+    alone is not a record that issuer signed. Its certificates come from
+    :func:`root_signed_issuers_v2`.
     """
     if not isinstance(certificates, dict):
         return []
@@ -424,6 +453,33 @@ def root_signed_issuer_keys(certificates: Optional[dict[str, Any]],
         if cert.get("public_key"):
             keys.append(cert["public_key"])
     return keys
+
+
+def root_signed_issuers_v2(certificates: Optional[dict[str, Any]],
+                           evidence_root_fingerprint: Optional[str] = None,
+                           ) -> list[dict[str, Any]]:
+    """The hybrid (v2) issuing certificates in *certificates* that the root
+    signed with both of its keys.
+
+    The v2 counterpart of :func:`root_signed_issuer_keys`. It returns the
+    certificates and not loose keys, because a v2 record names its issuer by
+    ``issuer_cert_id`` and must verify under **both** keys of that
+    certificate's ``public_keys``. Empty when the installed ``cryptography``
+    has no ML-DSA: a chain that cannot be checked vouches for no issuer.
+
+    As for v1, the root must be one this verifier pins (or the one
+    *evidence_root_fingerprint* names); before any root is pinned, the root
+    the file itself carries is used.
+    """
+    if not isinstance(certificates, dict) or not _crypto_available():
+        return []
+    pins = (_root_pin_set(evidence_root_fingerprint)
+            if evidence_root_fingerprint is not None else _root_pins())
+    if not pins:
+        own = _av.root_keys_fingerprint(certificates.get("root_keys"))
+        pins = (own,) if own else ()
+    issuers, _reason, _notes = _av.accepted_v2_issuing_certificates(certificates, pins)
+    return issuers
 
 
 def verify_attestation(attestation: dict[str, Any],
@@ -758,22 +814,28 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
         return res._self_attested(
             "anchors supplied but not checked — the usage cross-check did not run")
 
-    deploy, reason, checked, notes = validated_deployment_certificates(
+    chained, reason, checked, notes = _av._validated_chains(
         certificates, root_fingerprints)
     res.certificates_checked += checked
     res.attestation_reasons.extend(notes)
     if reason is not None:
         return res._self_attested(reason)
-    # The pinned root this chain reached is the one the result names from
-    # here on, whatever the verdict below.
-    matched = matched_root_fingerprint(certificates, root_fingerprints)
-    if matched is not None:
-        res.evidence_root_fingerprint = matched
-        res.evidence_root_retired = matched in retired_roots
+
+    def name_root(reached: Any) -> None:
+        matched = _av._latest_pinned(reached, root_fingerprints)
+        if matched is not None:
+            res.evidence_root_fingerprint = matched
+            res.evidence_root_retired = matched in retired_roots
+
+    # The pinned root an accepted certificate reached is the one the result
+    # names from here on, whatever the verdict below. Certificates that carry
+    # two chains (a v1 one and a hybrid one) name the later pin.
+    name_root(root for _cert, root in chained)
 
     signer_pem = _canonical_pem(deployment_public_key_pem)
-    matching = [c for c in deploy
-                if _canonical_pem(c.get("public_key") or "") == signer_pem]
+    root_of = {id(cert): root for cert, root in chained}
+    matching = [cert for cert, _root in chained
+                if _canonical_pem(cert.get("public_key") or "") == signer_pem]
     if not matching:
         return res._self_attested(
             "the key that verified this attestation is not the subject of any "
@@ -830,6 +892,9 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
 
     if covering:
         res.attestation = "ATTESTED"
+        # The root of the certificate that covers the period; the later pin
+        # when a certificate under each of two roots does.
+        name_root(root_of[id(cert)] for cert in covering)
         if res.evidence_root_retired and res.evidence_root_fingerprint:
             res.attestation_reasons.append(
                 _retired_root_note(res.evidence_root_fingerprint))
@@ -865,7 +930,8 @@ def verify_certificate_offline(certificate: dict[str, Any],
     """
     if not isinstance(certificate, dict):
         return False, "not an object", False
-    if certificate.get("format") != DEPLOYMENT_CERT_FORMAT:
+    hybrid = certificate.get("format") == DEPLOYMENT_CERT_FORMAT_V2
+    if not hybrid and certificate.get("format") != DEPLOYMENT_CERT_FORMAT:
         return False, "not a deployment certificate", False
     if not _crypto_available():
         return False, ("cryptography not installed — a certificate cannot be "
@@ -878,6 +944,9 @@ def verify_certificate_offline(certificate: dict[str, Any],
     # licence, install and validity window printed back as fact.
     chain = dict(certificates or {})
     chain["deployment_certificates"] = [certificate]
+    # And only the root of its own version: a hybrid certificate chains to
+    # ``root_keys``, a v1 certificate to ``root_public_key_pem``, never across.
+    chain.pop("root_public_key_pem" if hybrid else "root_keys", None)
     root_pem = chain.get("root_public_key_pem") or ""
     if evidence_root_fingerprint is not None:
         # The caller's one root replaces the pinned set; a value that is blank
@@ -888,9 +957,11 @@ def verify_certificate_offline(certificate: dict[str, Any],
         pins = _root_pins()
         pinned = bool(pins)
     if not pinned:
-        if not root_pem:
+        own = (_av.root_keys_fingerprint(chain.get("root_keys")) if hybrid
+               else _av._pem_fingerprint(root_pem) if root_pem else None)
+        if not own:
             return False, "no Evidence Root public key supplied", False
-        pins = (_av._pem_fingerprint(root_pem),)
+        pins = (own,)
 
     deploy, reason, _checked, _notes = validated_deployment_certificates(chain, pins)
     if reason is not None:
