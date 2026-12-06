@@ -25,35 +25,35 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, Tuple
 
 #: The OpenShell release installed: the one the interceptor is pinned to.
-RELEASE = "0.1.9"
+RELEASE = "0.1.11"
 BASE_URL = f"https://github.com/ai-openshell/openshell/releases/download/v{RELEASE}/"
 
 #: NVIDIA's packages of :data:`RELEASE`, by architecture as the package
 #: manager names it, with the SHA-256 the release's
-#: ``openshell-checksums-sha256.txt`` lists (read 24 November 2026). The rpm
+#: ``openshell-checksums-sha256.txt`` lists (read 5 December 2026). The rpm
 #: release is three packages, installed together.
 DEB: Mapping[str, Tuple[Tuple[str, str], ...]] = {
-    "amd64": (("openshell_0.1.9-1_amd64.deb",
-               "5d3c758fe1860625cd28b0791865b25e25912acacdc99c8ce1c6071a95ef360b"),),
-    "arm64": (("openshell_0.1.9-1_arm64.deb",
-               "3661dfd83aadd8dd7b94ccb35b52c120bea614c9a63b6b5182b9626187e19232"),),
+    "amd64": (("openshell_0.1.11-1_amd64.deb",
+               "523f1dc8b7fce84fc7da5cfe868728eb95273b392168aa907fb85ec0bfe84825"),),
+    "arm64": (("openshell_0.1.11-1_arm64.deb",
+               "9867812db3a1f2c75ec088343b4294562bfa8dfa3e28308c46b095dd5c5d3f8a"),),
 }
 RPM: Mapping[str, Tuple[Tuple[str, str], ...]] = {
     "x86_64": (
-        ("openshell-0.1.9-1.fc44.x86_64.rpm",
-         "e13436babd3687f1cb494898dff490ac2ff266e303af7dfca1fec376ab74c957"),
-        ("openshell-gateway-0.1.9-1.fc44.x86_64.rpm",
-         "2293b23e51bf87ff977dfe6f8456e421d66ce716790a74656fffbbde95580bcb"),
-        ("openshell-prover-0.1.9-1.fc44.x86_64.rpm",
-         "2612495c189e0ac3d1bb57a4f44f71d0491e747dfe4723637bb182d116762b03"),
+        ("openshell-0.1.11-1.fc44.x86_64.rpm",
+         "29125593fc787b3ba4a2bddc890b7d33c03418e8e81dd3e4c8b04adbf727264f"),
+        ("openshell-gateway-0.1.11-1.fc44.x86_64.rpm",
+         "9c714b47a61d06d470be1aa463d38899d3880c3df77682857a485f8dc37337a3"),
+        ("openshell-prover-0.1.11-1.fc44.x86_64.rpm",
+         "1639dc03e7a85e9b420d43c3cae1a807062146cd2aa5ad013fc223e20a9471f0"),
     ),
     "aarch64": (
-        ("openshell-0.1.9-1.fc44.aarch64.rpm",
-         "9c645c428a1b576007df589ac0384e4dba486b7d6747e5cf01469463325f0a14"),
-        ("openshell-gateway-0.1.9-1.fc44.aarch64.rpm",
-         "a31171a0cc7b6f269f704f4b93d0766d18c4f593bc693532a23d5a9c463793c5"),
-        ("openshell-prover-0.1.9-1.fc44.aarch64.rpm",
-         "4d31d136c273bd73f9daf8c48da92b48b8cfbfd638ae7ccbedd5b1ba37ec8467"),
+        ("openshell-0.1.11-1.fc44.aarch64.rpm",
+         "d65e4d5505c605e4c3dcc031ebd41fa277604b8cd0e2ae57c91a0432a8120615"),
+        ("openshell-gateway-0.1.11-1.fc44.aarch64.rpm",
+         "0f148e174ffe27114a97895fdbd833b70603ded6900c7a80dfc9d755b96e249c"),
+        ("openshell-prover-0.1.11-1.fc44.aarch64.rpm",
+         "e0ea4774f32069a0f56d2c132d91af68a2c4d1d897e7c266d1efd2ed1975827a"),
     ),
 }
 

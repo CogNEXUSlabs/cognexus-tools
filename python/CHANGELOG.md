@@ -7,8 +7,22 @@
 - **OpenShell's packages are fetched from `github.com/ai-openshell/openshell`.**
   OpenShell's repository moved there from `github.com/NVIDIA/OpenShell`, and
   `artzain connect openshell up --install-openshell` asked the old address
-  and followed GitHub's redirect. The packages and their pinned SHA-256
-  values are the same. This release changes that address and nothing else.
+  and followed GitHub's redirect.
+- **`artzain connect openshell` binds OpenShell 0.1.11.** `PINNED_OPENSHELL`
+  in `artzain.openshell.interceptor` is now `v0.1.11` (it was `v0.1.9`), and
+  a connect is approved for that release by default. On a host without
+  OpenShell, `artzain connect openshell up --install-openshell` installs the
+  0.1.11 deb or rpms, each checked against the SHA-256 the release
+  publishes. The interceptor's protos are the same in 0.1.9 and 0.1.11, so
+  the wire code is unchanged. A gateway connected on an earlier 0.1 release
+  stays connected: its approval covers the whole 0.1 line.
+- **What 0.1.11 changes for SSH.** From 0.1.11 OpenShell has `ssh` check a
+  sandbox's host key against a fingerprint the gateway publishes. A session
+  is decided and sealed as before, and it seals two leaves where 0.1.9
+  sealed one: the session, and its end. An SSH config entry saved before
+  0.1.11 is refused by OpenShell until it is replaced with the output of
+  `openshell sandbox ssh-config <name>`; that refusal comes before any call
+  reaches the gateway, so nothing is decided for it.
 - **The offline verifier reads hybrid certificate chains.** A chain in the
   `-v2` formats hangs from `root_keys`, an Ed25519 key and an ML-DSA-87 key,
   and each certificate in it carries a `signatures` list. `artzain audit
