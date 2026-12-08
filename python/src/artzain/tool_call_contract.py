@@ -88,6 +88,7 @@ __all__ = [
     "detect_tool_call_injection",
     "evaluate_tool_call_policy",
     "inspect_tool_call",
+    "without_external_send_on_agent_message",
     "tool_call_policy_readings",
     "tool_call_policy_texts",
     "member_text",
@@ -1356,6 +1357,59 @@ def tool_call_policy_texts(payload: str) -> List[str]:
     return [text for text, _escapes in tool_call_policy_readings(payload)]
 
 
+#: The Bot recipe's external-send rule. Its prose patterns match words in any
+#: argument, so a long brief from one Bot to another was denied as an external
+#: send. The message is ``send_agent_message``, which ``GB-AGENT-MSG`` records.
+#: An approval phrase in the first argument does not reach a match deep in
+#: that brief.
+_EXTERNAL_SEND_RULE_ID = "GB-EXT-MSG"
+
+#: ``send_agent_message``, with the namespace and version the recipe's own
+#: tool patterns allow (``mcp__bots__send_agent_message``, ``sendAgentMessage``,
+#: ``send_agent_message_v2``).
+_AGENT_MESSAGE_TOOL = re.compile(
+    r"^(?:[a-z0-9_.-]{0,40}(?:\.|__|/|:))?send_?agent_?message(?:[_-]?v\d{1,3})?$",
+    re.IGNORECASE,
+)
+
+
+def _agent_message_only(payload: str) -> bool:
+    """True when *payload* parses as calls and every one messages another Bot."""
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, RecursionError, TypeError):
+        return False
+    calls = _extract_calls(parsed)
+    if not calls:
+        return False
+    names = [_tool_name(call) for call in calls]
+    return all(name is not None and _AGENT_MESSAGE_TOOL.match(name) for name in names)
+
+
+def without_external_send_on_agent_message(payload: str, report: Any) -> Any:
+    """Drop ``GB-EXT-MSG`` when *payload* is only messages to other Bots.
+
+    The rule matches a call to ``send_email``, ``send_chat_message`` or
+    ``post_public``, and the same words written in a call's arguments. A
+    message to another Bot is none of those calls. Words in the message stay
+    words. ``GB-AGENT-MSG`` and every other rule are unchanged, and a batch
+    that also names another tool keeps the finding.
+    """
+    if report is None or not _agent_message_only(payload or ""):
+        return report
+    findings = [f for f in report.findings if f.rule_id != _EXTERNAL_SEND_RULE_ID]
+    suppressed = [s for s in report.suppressed if s.rule_id != _EXTERNAL_SEND_RULE_ID]
+    if len(findings) == len(report.findings) and len(suppressed) == len(report.suppressed):
+        return report
+    return type(report)(
+        violation_count=len(findings),
+        findings=findings,
+        rules_checked=report.rules_checked,
+        text_hash=report.text_hash,
+        suppressed=suppressed,
+    )
+
+
 def evaluate_tool_call_policy(
     evaluator: "PolicyEnforcementEvaluator",
     payload: str,
@@ -1379,18 +1433,22 @@ def evaluate_tool_call_policy(
     per reading would let a payload buy as many budgets as it has texts. The
     budget starts once the readings are built: decoding a large call takes
     time of its own, and the budget is for matching.
+
+    A payload that is only messages to other Bots then drops ``GB-EXT-MSG``
+    (:func:`without_external_send_on_agent_message`).
     """
     context = conduct_client_context(payload)
     readings = tool_call_policy_readings(payload)
     if deadline is None:
         deadline = evaluator.screening_deadline()
-    return combine_policy_reports([
+    report = combine_policy_reports([
         evaluator.evaluate(
             text, rules, client_context=context, json_string_escapes=escapes,
             deadline=deadline,
         )
         for text, escapes in readings
     ])
+    return without_external_send_on_agent_message(payload, report)
 
 
 # ---------------------------------------------------------------------------

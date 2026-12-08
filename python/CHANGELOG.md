@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.74
+
+### Fixed
+
+- Policy enforcement: a `send_agent_message` call is not an external send.
+  `GB-EXT-MSG` no longer denies a message to another Bot because the message
+  mentions an email, a LinkedIn post, a text message or a tweet. An approval
+  phrase in the first argument does not have to reach those words. The same
+  words still deny `send_email`, `send_chat_message` and `post_public`.
+  `GB-AGENT-MSG` and the other recipe rules are unchanged. A batch that also
+  names another tool keeps the external-send finding.
+
 ## 0.6.73
 
 ### Changed
