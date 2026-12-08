@@ -96,6 +96,34 @@ export interface AgentVote {
   findings: string[];
   /** Set when the enforcer could not vote: its exception, or a code such as `registry_unavailable`. */
   error: string | null;
+  /**
+   * The guideline limits the vote checked, on `guideline-limit` and
+   * `guideline-limit-log`; `null` on every other vote. Engines older than the
+   * field omit it.
+   */
+  limits?: GuidelineLimitRecord[] | null;
+}
+
+export type GuidelineLimitSource = "argument" | "declared" | "none";
+
+export type GuidelineLimitResult = "within" | "over" | "no_value";
+
+/** One guideline limit checked on a decision, as sealed on its vote. */
+export interface GuidelineLimitRecord {
+  /** The limit's id. */
+  guideline: string;
+  /** The id of the revision checked: the decision id of its change record. */
+  revision: string;
+  /** The tool-call argument the limit reads. */
+  field: string;
+  maximum: string;
+  /** A label; nothing is converted. */
+  unit: string;
+  /** The value found as a decimal string, or `null` when none was found. */
+  found: string | null;
+  /** `declared` is a value the agent declared in `context.facts`, not read from what was sent. */
+  source: GuidelineLimitSource;
+  result: GuidelineLimitResult;
 }
 
 export interface DecisionResponse {
