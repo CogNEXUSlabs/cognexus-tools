@@ -596,7 +596,9 @@ id. Context is an idempotency input, so the re-ask is decided again.
 A message to another Bot is `send_agent_message`, target
 `grokbot:bot/<agent id>`, with the recipient in `--arg "to=<agent id>"`.
 `GB-AGENT-MSG` in the starter set is medium. It matches that call when `to`
-is not one of the team's Bot names, and it does not clear any call.
+is not one of the team's Bot names, and it does not clear any call. The
+call is not an external send: `GB-EXT-MSG` does not apply to it, so a brief
+that mentions an email, a LinkedIn post or a tweet needs no approval phrase.
 
 ## Settings
 

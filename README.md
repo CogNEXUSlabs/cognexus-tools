@@ -442,7 +442,8 @@ machine-targeted tool only for the approved action
 ([Where to run the gate](grokbot/SKILL.md#where-to-run-the-gate)). A message
 to another Bot is `send_agent_message`, with the recipient in
 `--arg "to=<agent id>"`. `GB-AGENT-MSG` in the recipe is medium and matches
-a `to` that is not one of the team's Bot names. The setup
+a `to` that is not one of the team's Bot names. That call is not an external
+send: `GB-EXT-MSG` does not apply to it. The setup
 steps, the Windows notes, opt-in announce and default-on pull enroll are in
 [`grokbot/README.md`](grokbot/README.md).
 
