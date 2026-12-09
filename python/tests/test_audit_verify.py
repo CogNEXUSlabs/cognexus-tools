@@ -242,7 +242,7 @@ def test_signatures_skipped_without_crypto(tmp_path, signer, monkeypatch):
 #
 # The substituted-keypair test is the one that proves the evidentiary hole
 # is closed: a fabricated bundle carrying its own keys must never claim more
-# than SELF-ATTESTED.
+# than SIGNED-BUNDLE-KEYS.
 # ---------------------------------------------------------------------------
 
 
@@ -317,7 +317,7 @@ def _signed_manifest(signer, first_seq, last_seq, leaf_count,
         manifest["seal_count"] = seal_count
     # A real (patched) export always commits a leaves_digest, and ATTESTED now
     # requires it. Passing ``leaves`` makes this a content-bound manifest;
-    # omitting it models a pre-digest bundle (caps at SELF-ATTESTED).
+    # omitting it models a pre-digest bundle (caps at SIGNED-BUNDLE-KEYS).
     if leaves is not None:
         manifest["leaves_digest"] = _leaves_digest(leaves)
     # An export that ships ``proofs.jsonl`` commits it the same way; omitting
@@ -347,7 +347,7 @@ def _certified_bundle(tmp_path, signer, authority, **cert_kw) -> Path:
     return d
 
 
-def test_substituted_keypair_reports_self_attested_not_attested(
+def test_substituted_keypair_reports_signed_bundle_keys_not_attested(
         tmp_path, signer, authority):
     """THE hole-closing test: an attacker who fabricates a chain and ships
     their own keypair gets a bundle that is internally consistent (ok=True)
@@ -387,21 +387,21 @@ def test_substituted_keypair_reports_self_attested_not_attested(
     # Attacker also re-signs a matching manifest with their key (with a digest
     # over their tampered leaves) so the custody + content cross-checks pass —
     # coverage against the certified key bytes is what must still cap this at
-    # SELF-ATTESTED.
+    # SIGNED-BUNDLE-KEYS.
     (d / "manifest.json").write_text(
         json.dumps(_signed_manifest(evil, 1, len(leaves), len(leaves), leaves=leaves)),
         encoding="utf-8")
 
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error  # internally consistent — that is the whole point
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation != "ATTESTED"
     assert any("lacks a certificate valid at signing time" in w
                or "no valid certificate" in w
                for w in r.attestation_reasons)
 
 
-def test_key_id_label_spoof_reports_self_attested(tmp_path, signer, authority):
+def test_key_id_label_spoof_reports_signed_bundle_keys(tmp_path, signer, authority):
     """Variant: the attacker keeps the ORIGINAL signer_key_id label but puts
     their own PEM under it. Coverage must compare the actual key bytes, not
     the label."""
@@ -444,7 +444,7 @@ def test_key_id_label_spoof_reports_self_attested(tmp_path, signer, authority):
 
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 def test_certified_bundle_reports_attested(tmp_path, signer, authority):
@@ -455,18 +455,18 @@ def test_certified_bundle_reports_attested(tmp_path, signer, authority):
     assert r.certificates_checked >= 2  # issuing + deployment
 
 
-def test_pre_certificate_bundle_stays_self_attested_and_does_not_fail(
+def test_pre_certificate_bundle_stays_signed_bundle_keys_and_does_not_fail(
         tmp_path, signer):
     """Migration guarantee: bundles exported before certificates exist keep
-    verifying, reporting SELF-ATTESTED."""
+    verifying, reporting SIGNED-BUNDLE-KEYS."""
     d = _build_bundle(tmp_path, signer)  # no certificates.json at all
     r = verify_bundle(d)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("no certificate chain" in w for w in r.attestation_reasons)
 
 
-def test_no_pinned_root_stays_self_attested_even_with_chain(
+def test_no_pinned_root_stays_signed_bundle_keys_even_with_chain(
         tmp_path, signer, authority, monkeypatch):
     """Without a pinned fingerprint (a release before the first pin) a chain
     can never upgrade the claim — otherwise the bundle would be vouching for
@@ -475,19 +475,19 @@ def test_no_pinned_root_stays_self_attested_even_with_chain(
     d = _certified_bundle(tmp_path, signer, authority)
     r = verify_bundle(d)  # no pin argument, and nothing pinned
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("fingerprint" in w for w in r.attestation_reasons)
 
 
-def test_wrong_root_fingerprint_reports_self_attested(tmp_path, signer, authority):
+def test_wrong_root_fingerprint_reports_signed_bundle_keys(tmp_path, signer, authority):
     d = _certified_bundle(tmp_path, signer, authority)
     r = verify_bundle(d, root_fingerprint="ab" * 32)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("fingerprint" in w for w in r.attestation_reasons)
 
 
-def test_cert_expired_at_signing_time_reports_self_attested(
+def test_cert_expired_at_signing_time_reports_signed_bundle_keys(
         tmp_path, signer, authority):
     """Leaves signed outside the deployment certificate's validity window
     are not attested — and never a hard failure."""
@@ -499,7 +499,7 @@ def test_cert_expired_at_signing_time_reports_self_attested(
         json.dumps(_signed_manifest(signer, 1, 5, 5)), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("signing time" in x for x in r.attestation_reasons)
 
 
@@ -515,7 +515,7 @@ def test_deployment_cert_issued_outside_issuer_window_not_attested(
         json.dumps(_signed_manifest(signer, 1, 5, 5)), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 def test_attestation_degrades_without_cryptography(tmp_path, signer, authority,
@@ -529,7 +529,7 @@ def test_attestation_degrades_without_cryptography(tmp_path, signer, authority,
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
     assert r.signatures_skipped
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("cryptography" in w for w in r.attestation_reasons)
 
 
@@ -594,7 +594,7 @@ def test_empty_bundle_with_unresolvable_manifest_key_does_not_fail(
         tmp_path, signer, authority):
     """Downgrade-never-fail: an intact EMPTY bundle whose signed manifest
     names a key absent from keys.json must not FAIL — it caps at
-    SELF-ATTESTED. Reported by the WS-4 adversarial review."""
+    SIGNED-BUNDLE-KEYS. Reported by the WS-4 adversarial review."""
     d = tmp_path / "empty"
     d.mkdir()
     stranger = _Signer()
@@ -605,7 +605,7 @@ def test_empty_bundle_with_unresolvable_manifest_key_does_not_fail(
         json.dumps(_signed_manifest(stranger, None, None, 0)), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("not in the bundle" in w for w in r.warnings)
 
 
@@ -613,14 +613,14 @@ def test_wipe_all_leaves_and_strip_key_is_not_attested(tmp_path, signer, authori
     """The forge the second-round review found: a certified bundle emptied of
     every leaf and seal, with the deployment key stripped from keys.json so
     the signed manifest can no longer be verified, must NOT attest — an
-    unverifiable manifest caps at SELF-ATTESTED, it does not vacuously pass."""
+    unverifiable manifest caps at SIGNED-BUNDLE-KEYS, it does not vacuously pass."""
     d = _certified_bundle(tmp_path, signer, authority)  # signed manifest, 5 leaves
     (d / "leaves.jsonl").write_text("", encoding="utf-8")
     (d / "seals.jsonl").write_text("", encoding="utf-8")
     (d / "keys.json").write_text(json.dumps([]), encoding="utf-8")  # strip the key
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("verifiable signed manifest" in x for x in r.attestation_reasons)
 
 
@@ -628,7 +628,7 @@ def test_prefix_deletion_with_manifest_dropped_is_not_attested(
         tmp_path, signer, authority):
     """Companion to the suppression test: even if the attacker DROPS the
     signed manifest to dodge the range cross-check, the missing trusted
-    manifest caps the claim at SELF-ATTESTED — never ATTESTED."""
+    manifest caps the claim at SIGNED-BUNDLE-KEYS — never ATTESTED."""
     d = _certified_bundle(tmp_path, signer, authority)
     leaves = _read_leaves(d)
     _write_leaves(d, leaves[1:])                 # suppress the earliest leaf
@@ -636,7 +636,7 @@ def test_prefix_deletion_with_manifest_dropped_is_not_attested(
         json.dumps({"leaf_count": 4}), encoding="utf-8")  # unsigned, attacker-set
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error  # the remaining leaves are internally consistent
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation != "ATTESTED"
 
 
@@ -648,7 +648,7 @@ def test_prefix_deletion_with_attacker_resigned_manifest_is_not_attested(
     key appended to keys.json so the manifest signature verifies. The leaf/seal
     coverage loops only see the genuine signer and pass, and the committed range
     matches the truncated set, so nothing but the manifest-signer binding stops
-    this. It must cap at SELF-ATTESTED, never ATTESTED."""
+    this. It must cap at SIGNED-BUNDLE-KEYS, never ATTESTED."""
     d = _certified_bundle(tmp_path, signer, authority)
     # Sanity: intact certified bundle attests.
     assert verify_bundle(d, root_fingerprint=authority.root_fingerprint).attestation \
@@ -670,7 +670,7 @@ def test_prefix_deletion_with_attacker_resigned_manifest_is_not_attested(
 
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error  # the surviving leaves are internally consistent
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation != "ATTESTED"
     assert any("certified deployment key" in x for x in r.attestation_reasons)
 
@@ -868,7 +868,7 @@ def test_bundle_certified_under_the_current_root_is_not_retired(
     assert r.attestation_reasons == []
 
 
-def test_bundle_under_a_root_no_longer_pinned_caps_at_self_attested(
+def test_bundle_under_a_root_no_longer_pinned_caps_at_signed_bundle_keys(
         tmp_path, signer, authority, monkeypatch):
     """Dropping a pin orphans every bundle certified under it: the existing
     mismatch reason, and the result names the current pin, not retired."""
@@ -876,7 +876,7 @@ def test_bundle_under_a_root_no_longer_pinned_caps_at_self_attested(
     _pin_roots(monkeypatch, newer.root_fingerprint)
     d = _certified_bundle(tmp_path, signer, authority)
     r = verify_bundle(d)
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [
         "root public key fingerprint mismatch for the pinned Evidence Root"]
     assert r.evidence_root_fingerprint == newer.root_fingerprint
@@ -894,7 +894,7 @@ def test_a_capped_bundle_under_a_retired_root_names_it_without_the_attested_note
                           not_before="2026-01-01T00:00:00+00:00",
                           not_after="2026-02-01T00:00:00+00:00")
     r = verify_bundle(d)
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.evidence_root_fingerprint == authority.root_fingerprint
     assert r.evidence_root_retired is True
     assert r.attestation_reasons == [
@@ -933,13 +933,13 @@ def test_supplying_a_retired_root_is_not_an_override(
 
     # The current root alone: the set is replaced, so this bundle reaches no pin.
     r = verify_bundle(d, root_fingerprint=newer.root_fingerprint)
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.root_fingerprint_overridden is False
     assert r.evidence_root_retired is False
     assert r.evidence_root_fingerprint == newer.root_fingerprint
 
     r = verify_bundle(d, root_fingerprint="ef" * 32)
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.root_fingerprint_overridden is True
     assert r.evidence_root_retired is False
     assert r.evidence_root_fingerprint == "ef" * 32
@@ -1223,23 +1223,23 @@ def test_non_object_leaf_record_fails_closed(tmp_path, signer, authority):
 
 def test_non_object_manifest_degrades_not_crash(tmp_path, signer, authority):
     """A manifest.json that is a JSON array/scalar (not an object) must not
-    crash; it is treated as no signed manifest → SELF-ATTESTED."""
+    crash; it is treated as no signed manifest → SIGNED-BUNDLE-KEYS."""
     d = _certified_bundle(tmp_path, signer, authority)
     (d / "manifest.json").write_text(json.dumps([1, 2, 3]), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)  # must not raise
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
 
 
-def test_non_object_certificates_degrades_to_self_attested(
+def test_non_object_certificates_degrades_to_signed_bundle_keys(
         tmp_path, signer, authority):
     """A certificates.json that is not an object must not crash; the chain is
-    treated as absent → SELF-ATTESTED."""
+    treated as absent → SIGNED-BUNDLE-KEYS."""
     d = _certified_bundle(tmp_path, signer, authority)
     (d / "certificates.json").write_text(json.dumps("pwned"), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)  # must not raise
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 def test_unhashable_signer_key_id_fails_closed(tmp_path, signer, authority):
@@ -1278,10 +1278,10 @@ def test_huge_seal_range_does_not_hang(tmp_path, signer, authority):
     assert "truncated log" in r.error
 
 
-def test_malformed_cert_internal_degrades_to_self_attested(
+def test_malformed_cert_internal_degrades_to_signed_bundle_keys(
         tmp_path, signer, authority):
     """A structurally-broken certificate chain (e.g. a non-string root PEM)
-    must degrade to SELF-ATTESTED, never crash or FAIL an intact bundle."""
+    must degrade to SIGNED-BUNDLE-KEYS, never crash or FAIL an intact bundle."""
     d = _certified_bundle(tmp_path, signer, authority)
     (d / "certificates.json").write_text(json.dumps({
         "root_public_key_pem": {"not": "a string"},
@@ -1290,7 +1290,7 @@ def test_malformed_cert_internal_degrades_to_self_attested(
     }), encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)  # must not raise
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 # ---------------------------------------------------------------------------
@@ -1352,7 +1352,7 @@ def test_cross_bundle_splice_resigned_by_uncertified_key_is_not_attested(
         tmp_path, signer, authority):
     """Even if the attacker adds their own uncertified key and re-signs a manifest
     committing a digest over the spliced set, the manifest signer is not a
-    certified deployment key → SELF-ATTESTED, never ATTESTED."""
+    certified deployment key → SIGNED-BUNDLE-KEYS, never ATTESTED."""
     d = _windowed_certified_bundle(tmp_path, signer, authority,
                                    present=[3, 5, 7], seal_range=(1, 9))
     leaves = _read_leaves(d)
@@ -1370,15 +1370,15 @@ def test_cross_bundle_splice_resigned_by_uncertified_key_is_not_attested(
         encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("certified deployment key" in x for x in r.attestation_reasons)
 
 
-def test_certified_bundle_without_leaves_digest_is_self_attested(
+def test_certified_bundle_without_leaves_digest_is_signed_bundle_keys(
         tmp_path, signer, authority):
     """Backward-compat gate (decision: REQUIRE the digest). A pre-digest
     certified bundle — signed manifest, but no leaves_digest — cannot reach
-    ATTESTED; it still verifies as SELF-ATTESTED (never a hard failure)."""
+    ATTESTED; it still verifies as SIGNED-BUNDLE-KEYS (never a hard failure)."""
     d = _build_bundle(tmp_path, signer)
     authority.write_chain(d, authority.deployment_cert(signer))
     (d / "manifest.json").write_text(
@@ -1386,7 +1386,7 @@ def test_certified_bundle_without_leaves_digest_is_self_attested(
         encoding="utf-8")
     r = verify_bundle(d, root_fingerprint=authority.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert any("leaves_digest" in x for x in r.attestation_reasons)
 
 
@@ -1474,7 +1474,7 @@ def test_verify_help_and_docstrings_do_not_claim_zero_server_trust(capsys):
         for claim in ("zero server trust", "no server trust", "zero-trust", "zero trust"):
             assert claim not in flat, claim
     help_text = " ".join(out.split())
-    assert "SELF-ATTESTED" in help_text
+    assert "SIGNED (bundle keys)" in help_text
     # The help names the root this release pins. Moving the pin must reword
     # the help in the same change.
     assert "pins no Evidence Root" not in help_text
@@ -1523,17 +1523,17 @@ def test_cli_attested_against_the_pinned_root_names_the_cognexus_root(
         assert "NON-DEFAULT" not in out
 
 
-def test_cli_default_run_is_self_attested_without_a_pinned_root(
+def test_cli_default_run_is_signed_bundle_keys_without_a_pinned_root(
         tmp_path, signer, authority, capsys, monkeypatch):
     """A verifier that pins no Evidence Root (a release before the first pin)
-    reports SELF-ATTESTED even for a bundle whose certificate chain would
+    reports SIGNED-BUNDLE-KEYS even for a bundle whose certificate chain would
     verify, and says why."""
     _pin_roots(monkeypatch)
     d = _certified_bundle(tmp_path, signer, authority)
     code, out = _run_cli(capsys, ["audit", "verify", str(d)])
     assert code == 0
-    assert "VERIFIED, SELF-ATTESTED" in out
-    assert "self-attested because: no Evidence Root fingerprint pinned" in out
+    assert "VERIFIED, SIGNED (bundle keys)" in out
+    assert "signed under bundle keys because: no Evidence Root fingerprint pinned" in out
     assert "VERIFIED, ATTESTED" not in out
     assert "NON-DEFAULT" not in out
 
@@ -1541,13 +1541,14 @@ def test_cli_default_run_is_self_attested_without_a_pinned_root(
 def test_cli_default_run_against_the_pinned_root_refuses_another_root(
         tmp_path, signer, authority, capsys):
     """With the bootstrap root pinned, a bundle whose chain ends at some other
-    root (here a test root) is intact but SELF-ATTESTED: the pinned root does
+    root (here a test root) is intact but SIGNED-BUNDLE-KEYS: the pinned root does
     not vouch for it, and the report says the root does not match."""
     d = _certified_bundle(tmp_path, signer, authority)
     code, out = _run_cli(capsys, ["audit", "verify", str(d)])
     assert code == 0
-    assert "VERIFIED, SELF-ATTESTED" in out
-    assert "root public key fingerprint mismatch for the pinned Evidence Root" in out
+    assert "VERIFIED, SIGNED (bundle keys)" in out
+    assert "root public key fingerprint mismatch for the pinned" in out
+    assert "Evidence Root" in out
     assert "VERIFIED, ATTESTED" not in out
     assert "NON-DEFAULT" not in out
 
@@ -1557,7 +1558,7 @@ def test_cli_attested_prints_notes_for_a_tampered_issuing_certificate(
     """A certificates.json that carries a tampered issuing certificate beside a
     valid one still verifies ATTESTED — one sound issuer is enough — and the
     text path must name it. The note is already in attestation_reasons (and in
-    --json); the ATTESTED branch used to print reasons only for SELF-ATTESTED."""
+    --json); the ATTESTED branch used to print reasons only for SIGNED-BUNDLE-KEYS."""
     d = _certified_bundle(tmp_path, signer, authority)
     certs = json.loads((d / "certificates.json").read_text(encoding="utf-8"))
     tampered = dict(certs["issuing_certificates"][0])
@@ -1578,7 +1579,7 @@ def test_cli_attested_prints_notes_for_a_tampered_issuing_certificate(
     assert "  - issuing certificate ISS-TAMPERED signature invalid" in out
     # The overridden-root wording from the ATTESTED branch stays.
     assert "The signing keys chain to the root you supplied" in out
-    assert "self-attested because:" not in out
+    assert "signed under bundle keys because:" not in out
 
     code, raw = _run_cli(capsys, [
         "audit", "verify", str(d),

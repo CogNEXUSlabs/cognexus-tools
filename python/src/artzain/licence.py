@@ -17,14 +17,16 @@ Three verdicts, the same three the audit verifier uses:
 * ``VERIFIED, ATTESTED`` — intact, and signed by a key certified under the
   pinned Evidence Root for a certificate whose licence and install match the
   attestation and whose validity covers the period.
-* ``VERIFIED, SELF-ATTESTED`` — intact and internally consistent, but nothing
-  ties the signing key to CogNEXUS. A key the reporting party generated
-  themselves says only that the file was not edited after they signed it.
+* ``VERIFIED, SIGNED (bundle keys)``. Intact. Every signature checks against
+  the keys in this bundle. The deployment did not hold a certificate under
+  the CogNEXUS Labs Evidence Root when it signed. The ``attestation`` value
+  is ``SIGNED-BUNDLE-KEYS``. A key the reporting party generated themselves
+  says only that the file was not edited after they signed it.
 * ``FAILED`` — a check the artifact must pass did not.
 
 Signature checks need ``cryptography``; without it hashes and structure still
 verify, signatures report as skipped, and the verdict is capped at
-SELF-ATTESTED — an unchecked anchor is never reported as a passed anchor.
+SIGNED-BUNDLE-KEYS. An unchecked anchor is never reported as a passed anchor.
 """
 
 from __future__ import annotations
@@ -104,7 +106,7 @@ def as_certificate_chain(doc: Any) -> dict[str, Any]:
     inside an audit evidence bundle, and a bare certificate. They differ only
     in where the deployment certificate sits, and a verifier that understands
     one of them reports "no certificate chain" for the other two — a correct
-    chain silently downgraded to SELF-ATTESTED, which is the failure mode
+    chain silently downgraded to SIGNED-BUNDLE-KEYS, which is the failure mode
     hardest for an operator to diagnose.
     """
     if not isinstance(doc, dict):
@@ -223,7 +225,7 @@ class AttestationResult:
     #: anchors. Reported rather than hidden, and never clamped at zero.
     tail_leaves: Optional[int] = None
     seconds_since_anchor: Optional[int] = None
-    #: "ATTESTED" | "SELF-ATTESTED" when ``ok``; ``None`` when FAILED.
+    #: "ATTESTED" | "SIGNED-BUNDLE-KEYS" when ``ok``; ``None`` when FAILED.
     attestation: Optional[str] = None
     attestation_reasons: list[str] = field(default_factory=list)
     certificates_checked: int = 0
@@ -246,15 +248,17 @@ class AttestationResult:
             self.error = msg
         return self
 
-    def _self_attested(self, reason: str) -> None:
-        self.attestation = "SELF-ATTESTED"
+    def _signed_bundle_keys(self, reason: str) -> None:
+        self.attestation = "SIGNED-BUNDLE-KEYS"
         self.attestation_reasons.append(reason)
 
     @property
     def verdict(self) -> str:
         if not self.ok:
             return "FAILED"
-        return f"VERIFIED, {self.attestation or 'SELF-ATTESTED'}"
+        state = self.attestation or "SIGNED-BUNDLE-KEYS"
+        label = "SIGNED (bundle keys)" if state == "SIGNED-BUNDLE-KEYS" else state
+        return f"VERIFIED, {label}"
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +497,7 @@ def verify_attestation(attestation: dict[str, Any],
 
     *certificates* is the chain the deployment was issued (root public key,
     issuing certificates, deployment certificates). Without it the result is
-    capped at SELF-ATTESTED: a signature verifies against whatever key the
+    capped at SIGNED-BUNDLE-KEYS: a signature verifies against whatever key the
     caller hands over, and the party supplying the file can generate a key.
 
     With *anchors* and the issuer key, also cross-checks the attested position
@@ -794,24 +798,24 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
     """Set ``res.attestation`` for a structurally intact attestation.
 
     Never fails the artifact for a *missing* certificate — absence caps the
-    claim at SELF-ATTESTED and is named in ``attestation_reasons``. A
+    claim at SIGNED-BUNDLE-KEYS and is named in ``attestation_reasons``. A
     certificate that actively contradicts the attestation is different: that is
     a claim under a licence the deployment does not hold, and it fails.
     """
     if not certificates or not (certificates.get("deployment_certificates")
                                 or certificates.get("issuing_certificates")):
-        return res._self_attested(
+        return res._signed_bundle_keys(
             "no certificate chain supplied — the signing key is not tied to "
             "CogNEXUS, so this is the reporting party's own word")
     if not _crypto_available():
-        return res._self_attested(
+        return res._signed_bundle_keys(
             "cryptography not installed — certificate chain not evaluated")
     if not res.signature_checked:
-        return res._self_attested(
+        return res._signed_bundle_keys(
             "attestation signature not verified — a certificate cannot bind a "
             "signature that was not checked")
     if res.anchors_unverifiable:
-        return res._self_attested(
+        return res._signed_bundle_keys(
             "anchors supplied but not checked — the usage cross-check did not run")
 
     chained, reason, checked, notes = _av._validated_chains(
@@ -819,7 +823,7 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
     res.certificates_checked += checked
     res.attestation_reasons.extend(notes)
     if reason is not None:
-        return res._self_attested(reason)
+        return res._signed_bundle_keys(reason)
 
     def name_root(reached: Any) -> None:
         matched = _av._latest_pinned(reached, root_fingerprints)
@@ -837,7 +841,7 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
     matching = [cert for cert, _root in chained
                 if _canonical_pem(cert.get("public_key") or "") == signer_pem]
     if not matching:
-        return res._self_attested(
+        return res._signed_bundle_keys(
             "the key that verified this attestation is not the subject of any "
             "certificate in the chain")
 
@@ -902,7 +906,7 @@ def _evaluate_attestation(res: AttestationResult, attestation: dict[str, Any],
     if contradiction:
         res._fail(contradiction)
         return
-    return res._self_attested(
+    return res._signed_bundle_keys(
         "no certificate for the signing key names this licence and install "
         "and is valid across the whole attested period")
 

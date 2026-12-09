@@ -120,7 +120,7 @@ def test_a_committed_set_verifies(tmp_path, signer):
     result = verify_bundle(_attrs_bundle(tmp_path, signer))
 
     assert result.ok, (result.error, result.warnings)
-    assert result.attestation == "SELF-ATTESTED"
+    assert result.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 @requires_crypto

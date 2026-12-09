@@ -9,6 +9,15 @@ smallest keys, compared as lowercase hex, are the sample, listed in ``seq``
 order. Keying on ``leaf_id`` rather than a row's position means the order the
 rows arrive in does not change the sample.
 
+The population can be narrowed before the rows are ranked: by outcome, and
+by the guideline limit checks an export records in the last seven columns of
+``decisions.csv`` (``guideline_id`` to ``limit_result``, one value a check in
+each column, in the order sealed, ``; `` between them). A guideline and a
+limit result mean what the product's sample sheets mean by them (auditor
+journey plan of December 2026, K3): with both, the guideline's own check had
+that result. The columns hold the checks that could hold a decision; a
+log-only limit's checks are not in them, so no filter selects by one.
+
 Nothing here verifies the bundle: run ``artzain audit verify`` first. When
 the bundle's manifest commits ``decisions.csv`` (its ``companions`` map),
 the file is checked against that digest and a mismatch is refused.
@@ -20,6 +29,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import secrets
 import zipfile
 from dataclasses import dataclass
@@ -38,8 +48,20 @@ METHOD_TEXT = (
     "the sample, listed in seq order."
 )
 
+#: A limit check's results, as the engine seals them and as the product's
+#: sample sheets and Audit log filter by them.
+LIMIT_RESULTS = ("within", "over", "no_value")
+
 _CSV = "decisions.csv"
 _MAX_SEED = 256
+#: The two limit columns the filters read, and what separates one check's
+#: value from the next in each.
+_GUIDELINE_COLUMN = "guideline_id"
+_RESULT_COLUMN = "limit_result"
+_CHECK_SEPARATOR = "; "
+#: A guideline limit's id: a ULID in Crockford's alphabet, as the product
+#: mints and shows it.
+_GUIDELINE_ID_RE = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 
 
 class SampleError(Exception):
@@ -123,17 +145,72 @@ def rank_key(seed: str, leaf_id: str) -> str:
     return hashlib.sha256(f"{seed}\n{leaf_id}".encode("utf-8")).hexdigest()
 
 
+def _checked_limit_filters(guideline: Optional[str], limit_result: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """The two limit filters as they are compared and recorded, ``None``
+    where none was given. A guideline is its id, compared in upper case; a
+    result is one of :data:`LIMIT_RESULTS`, as written."""
+    guideline = (guideline or "").strip().upper() or None
+    if guideline is not None and not _GUIDELINE_ID_RE.fullmatch(guideline):
+        raise SampleError("the guideline must be a guideline's id (26 letters and digits), "
+                          "as the guideline_id column and the product show it")
+    limit_result = (limit_result or "").strip() or None
+    if limit_result is not None and limit_result not in LIMIT_RESULTS:
+        raise SampleError("the limit result is within, over or no_value")
+    return guideline, limit_result
+
+
+def _limit_checks(row: dict[str, str], number: int) -> list[tuple[str, str]]:
+    """The checks row *number* of the file records, each ``(guideline,
+    result)`` in the order sealed. The two cells hold one value a check, so
+    cells of different lengths cannot be paired and are refused."""
+    guidelines, results = row[_GUIDELINE_COLUMN], row[_RESULT_COLUMN]
+    if not guidelines and not results:
+        return []
+    ids, found = guidelines.split(_CHECK_SEPARATOR), results.split(_CHECK_SEPARATOR)
+    if len(ids) != len(found):
+        raise SampleError(
+            f"row {number} names {len(ids)} guideline{'' if len(ids) == 1 else 's'} in {_GUIDELINE_COLUMN} "
+            f"and {len(found)} result{'' if len(found) == 1 else 's'} in {_RESULT_COLUMN}: "
+            "the limit columns do not line up")
+    return list(zip(ids, found, strict=True))
+
+
+def filters_text(outcomes: Optional[list[str]], guideline: Optional[str], limit_result: Optional[str]) -> str:
+    """The filters in words, for a message and the printed count."""
+    parts = []
+    if outcomes:
+        parts.append(f"outcome {', '.join(outcomes)}")
+    if guideline:
+        parts.append(f"guideline {guideline}")
+    if limit_result:
+        parts.append(f"limit result {limit_result}")
+    return ", ".join(parts)
+
+
 def sample_bundle(source: str | Path, size: int, seed: Optional[str] = None,
-                  outcomes: Optional[Iterable[str]] = None) -> Sample:
+                  outcomes: Optional[Iterable[str]] = None, guideline: Optional[str] = None,
+                  limit_result: Optional[str] = None) -> Sample:
     """Pick *size* rows of the ``decisions.csv`` in *source* (a bundle
     folder, a bundle ``.zip`` or the CSV itself).
 
     *seed*: any text up to 256 characters with no newline; when ``None`` one
     is drawn (32 hex characters) and the record says so. *outcomes*: sample
-    only the rows with one of these outcomes. Raises :class:`SampleError`.
+    only the rows with one of these outcomes.
+
+    *guideline* (a guideline limit's id) and *limit_result* (one of
+    :data:`LIMIT_RESULTS`): sample only the rows a matching limit check is
+    recorded on. Alone, a guideline matches a row that guideline was checked
+    on, whatever the result and whichever revision; a result matches a row
+    where any check had it. Together they name one check: the guideline's
+    own result. A file without the limit columns (an export made before
+    they existed) is refused, and so are filters that match no row, as the
+    product refuses an empty population.
+
+    Raises :class:`SampleError`.
     """
     if size < 1:
         raise SampleError("size must be at least 1")
+    guideline, limit_result = _checked_limit_filters(guideline, limit_result)
     seed_drawn = seed is None
     if seed is None:
         seed = secrets.token_hex(16)
@@ -154,6 +231,23 @@ def sample_bundle(source: str | Path, size: int, seed: Optional[str] = None,
     if wanted is not None and "outcome" not in header:
         raise SampleError(f"{_CSV} has no outcome column to filter on")
     population = [r for r in rows if wanted is None or r["outcome"] in wanted]
+    if guideline is not None or limit_result is not None:
+        if _GUIDELINE_COLUMN not in header or _RESULT_COLUMN not in header:
+            raise SampleError(
+                f"{_CSV} has no guideline limit columns ({_GUIDELINE_COLUMN}, {_RESULT_COLUMN}): this "
+                "bundle was exported before they were added, so its rows cannot be filtered by "
+                "guideline or limit result. Export the period again and sample that bundle.")
+        # Every row's cells are read, so a file whose limit columns do not
+        # line up is refused whatever the other filters leave out.
+        matching = {
+            r["leaf_id"] for number, r in enumerate(rows, start=2)
+            if any((guideline is None or checked == guideline) and (limit_result is None or result == limit_result)
+                   for checked, result in _limit_checks(r, number))}
+        population = [r for r in population if r["leaf_id"] in matching]
+        if not population:
+            raise SampleError(
+                f"no row of {_CSV} matches {filters_text(wanted, guideline, limit_result)}: "
+                "there is nothing to sample")
     chosen = sorted(population, key=lambda r: rank_key(seed, r["leaf_id"]))[:size]
     chosen.sort(key=lambda r: int(r["seq"]))
     record: dict[str, Any] = {
@@ -164,6 +258,10 @@ def sample_bundle(source: str | Path, size: int, seed: Optional[str] = None,
         "size_requested": size,
         "size_selected": len(chosen),
         "population": {"rows": len(rows), "sampled_from": len(population), "outcomes": wanted},
+        # Every filter the population was narrowed by, ``None`` where none
+        # was: with the seed and the size asked for, what drawing the sample
+        # again takes.
+        "filters": {"outcomes": wanted, "guideline": guideline, "limit_result": limit_result},
         "source": {
             "name": name,
             "decisions_csv_sha256": digest,

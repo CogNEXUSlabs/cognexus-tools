@@ -157,7 +157,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "leaf seq 1 lacks a certificate valid at signing time"
    ],
@@ -177,12 +177,13 @@
    "  certificates:       2 checked",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: leaf seq 1 lacks a certificate valid at signing time"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: leaf seq 1 lacks a certificate valid at signing time"
   ]
  },
  "certificate_chain_malformed": {
@@ -200,7 +201,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "certificate chain is malformed, so provenance was not checked"
    ],
@@ -219,12 +220,14 @@
    "  signatures checked: 7",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: certificate chain is malformed, so provenance was not checked"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: certificate chain is malformed, so provenance was not",
+   "    checked"
   ]
  },
  "certificates_not_an_object": {
@@ -242,7 +245,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -261,12 +264,13 @@
    "  signatures checked: 7",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "certified_against_the_pinned_root": {
@@ -361,7 +365,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no Evidence Root fingerprint pinned (pre-ceremony verifier)"
    ],
@@ -379,12 +383,14 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no Evidence Root fingerprint pinned (pre-ceremony verifier)"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no Evidence Root fingerprint pinned (pre-ceremony",
+   "    verifier)"
   ]
  },
  "certified_under_a_retired_root": {
@@ -444,7 +450,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "root public key fingerprint mismatch for the pinned Evidence Root"
    ],
@@ -462,12 +468,14 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: root public key fingerprint mismatch for the pinned Evidence Root"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: root public key fingerprint mismatch for the pinned",
+   "    Evidence Root"
   ]
  },
  "certified_without_signed_manifest": {
@@ -487,7 +495,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no verifiable signed manifest, so the record set is not attested"
    ],
@@ -507,12 +515,14 @@
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "  Check: certified bundle without a signed manifest",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no verifiable signed manifest, so the record set is not attested"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no verifiable signed manifest, so the record set is",
+   "    not attested"
   ]
  },
  "chain_linkage_broken": {
@@ -564,7 +574,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -582,12 +592,13 @@
    "  seals checked:      1",
    "  signatures checked: 6",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "clean_stdlib_only": {
@@ -607,7 +618,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -626,11 +637,11 @@
    "  signatures:         SKIPPED (install 'artzain[verify]')",
    "  Check: cryptography not installed; signatures not verified (pip install 'artzain[verify]')",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
    "No signature was checked: install 'artzain[verify]' and run again before relying on this.",
-   "  self-attested because: no certificate chain in bundle"
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "committed_key_ids_not_a_list": {
@@ -648,7 +659,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -666,12 +677,13 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "committed_key_missing": {
@@ -825,7 +837,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -843,12 +855,13 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "cross_bundle_splice": {
@@ -1210,7 +1223,7 @@
     "seq gap 3->5 (filtered export; linkage across the gap not checked offline)",
     "seq gap 5->7 (filtered export; linkage across the gap not checked offline)"
    ],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no leaves_digest, so the exact leaf set is not bound"
    ],
@@ -1233,12 +1246,13 @@
    "  Expected: seal S0: 3/9 leaves present, root not recomputed",
    "  (--verbose lists the 2 per-record warnings)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no leaves_digest, so the exact leaf set is not bound"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no leaves_digest, so the exact leaf set is not bound"
   ]
  },
  "genuine_handover": {
@@ -1256,7 +1270,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -1274,12 +1288,13 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "genuine_handover_stdlib_only": {
@@ -1302,7 +1317,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -1324,11 +1339,11 @@
    "  Check: key handovers are checked for self-consistency only; the manifest is not trusted",
    "  Check: key handover <retiring>-><successor> not verified (cryptography missing)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
    "No signature was checked: install 'artzain[verify]' and run again before relying on this.",
-   "  self-attested because: no certificate chain in bundle"
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "handover_forged_retiring_signature": {
@@ -1382,7 +1397,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -1401,12 +1416,13 @@
    "  signatures checked: 7",
    "  Expected: handover <retiring>-><successor> sound; no public key for <retiring>",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "handover_pem_differs_from_registry": {
@@ -1528,7 +1544,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -1547,12 +1563,13 @@
    "  signatures checked: 6",
    "  Check: key handovers are checked for self-consistency only; the manifest is not trusted",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "handovers_without_committed_digest": {
@@ -1570,7 +1587,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -1588,12 +1605,13 @@
    "  seals checked:      1",
    "  signatures checked: 7",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "huge_seal_range": {
@@ -1990,7 +2008,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "leaf seq 1 lacks a certificate valid at signing time"
    ],
@@ -2010,12 +2028,13 @@
    "  certificates:       2 checked",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: leaf seq 1 lacks a certificate valid at signing time"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: leaf seq 1 lacks a certificate valid at signing time"
   ]
  },
  "keys_json_unparseable": {
@@ -2242,7 +2261,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no verifiable signed manifest, so the record set is not attested"
    ],
@@ -2262,12 +2281,14 @@
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "  Check: certified bundle without a signed manifest",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no verifiable signed manifest, so the record set is not attested"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no verifiable signed manifest, so the record set is",
+   "    not attested"
   ]
  },
  "manifest_signature_invalid": {
@@ -2322,7 +2343,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -2343,12 +2364,13 @@
    "  signatures checked: 7",
    "  Check: key <notary>: no handover names it (second process, or not authorized)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "merkle_root_mismatch": {
@@ -2581,7 +2603,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -2599,12 +2621,13 @@
    "  seals checked:      1",
    "  signatures checked: 9",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "request_attributes_dropped_from_committed_set": {
@@ -2726,7 +2749,7 @@
    "partial_seals": 1,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "manifest signer is not a certified deployment key"
    ],
@@ -2747,12 +2770,13 @@
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "  Expected: seal S0: 4/5 leaves present, root not recomputed",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: manifest signer is not a certified deployment key"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: manifest signer is not a certified deployment key"
   ]
  },
  "retired_root_supplied_on_the_command_line": {
@@ -2848,7 +2872,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -2867,12 +2891,13 @@
    "  signatures checked: 7",
    "  Expected: seal chain gap before S1 (earlier seal not in bundle)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "seal_hash_mismatch": {
@@ -2961,7 +2986,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -2982,12 +3007,13 @@
    "  signatures checked: 7",
    "  Check: key <sealer>: no handover names it (second process, or not authorized)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "seals_stripped": {
@@ -3079,7 +3105,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3099,12 +3125,13 @@
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "  Check: signed manifest key <stranger> is not in the bundle, so custody is not verified",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "signed_manifest_stdlib_only": {
@@ -3125,7 +3152,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "cryptography not installed, chain not checked"
    ],
@@ -3146,11 +3173,11 @@
    "  Check: cryptography not installed; signatures not verified (pip install 'artzain[verify]')",
    "  Check: signed manifest not verified (cryptography missing); its records are still compared",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
    "No signature was checked: install 'artzain[verify]' and run again before relying on this.",
-   "  self-attested because: cryptography not installed, chain not checked"
+   "  signed under bundle keys because: cryptography not installed, chain not checked"
   ]
  },
  "sole_signer_no_handover_names": {
@@ -3170,7 +3197,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3191,12 +3218,13 @@
    "  signatures checked: 9",
    "  Check: key <attacker>: no handover names it (second process, or not authorized)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "sparse_export_with_inclusion_proofs": {
@@ -3270,7 +3298,7 @@
     "seq gap 2->4 (filtered export; linkage across the gap not checked offline)",
     "seq gap 4->7 (filtered export; linkage across the gap not checked offline)"
    ],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3293,11 +3321,11 @@
    "  Expected: seal S0: 3/8 leaves present, proved by inclusion",
    "  (--verbose lists the 2 per-record warnings)",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
    "No signature was checked: install 'artzain[verify]' and run again before relying on this.",
-   "  self-attested because: no certificate chain in bundle"
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "sparse_export_without_inclusion_proofs": {
@@ -3363,7 +3391,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "leaf seq 1 lacks a certificate valid at signing time"
    ],
@@ -3383,12 +3411,13 @@
    "  certificates:       2 checked",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: leaf seq 1 lacks a certificate valid at signing time"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: leaf seq 1 lacks a certificate valid at signing time"
   ]
  },
  "tampered_issuing_certificate_noted": {
@@ -3521,7 +3550,7 @@
    "partial_seals": 1,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3542,11 +3571,11 @@
    "  Check: signed manifest not verified (cryptography missing); its records are still compared",
    "  Expected: seal S0: 3/5 leaves present, root not recomputed",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
    "No signature was checked: install 'artzain[verify]' and run again before relying on this.",
-   "  self-attested because: no certificate chain in bundle"
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "unhashable_leaf_signer": {
@@ -3671,7 +3700,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3689,12 +3718,13 @@
    "  seals checked:      1",
    "  signatures checked: 6",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  },
  "whole_log_deleted": {
@@ -3795,7 +3825,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no leaves_digest, so the exact leaf set is not bound"
    ],
@@ -3815,12 +3845,13 @@
    "  certificates:       2 checked",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no leaves_digest, so the exact leaf set is not bound"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no leaves_digest, so the exact leaf set is not bound"
   ]
  },
  "wrong_key_for_leaf": {
@@ -3872,7 +3903,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "root public key fingerprint mismatch for the pinned Evidence Root"
    ],
@@ -3891,12 +3922,14 @@
    "  signatures checked: 7",
    "  ! This attests to your root, not the published CogNEXUS Evidence Root.",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: root public key fingerprint mismatch for the pinned Evidence Root"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: root public key fingerprint mismatch for the pinned",
+   "    Evidence Root"
   ]
  },
  "zip_bundle": {
@@ -3914,7 +3947,7 @@
    "partial_seals": 0,
    "partial_seals_proved": 0,
    "warning_details": [],
-   "attestation": "SELF-ATTESTED",
+   "attestation": "SIGNED-BUNDLE-KEYS",
    "attestation_reasons": [
     "no certificate chain in bundle"
    ],
@@ -3932,12 +3965,13 @@
    "  seals checked:      1",
    "  signatures checked: 6",
    "",
-   "VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.",
+   "VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots and signatures",
+   "intact.",
    "Every entry matches its hash and links to the one before, and each seal covers its",
    "entries.",
-   "The signatures check against keys in this bundle; nothing yet ties those keys to the",
-   "CogNEXUS Labs Evidence Root.",
-   "  self-attested because: no certificate chain in bundle"
+   "Every signature checks against the keys in this bundle. The bundle's deployment did not",
+   "hold a certificate under the CogNEXUS Labs Evidence Root when it signed.",
+   "  signed under bundle keys because: no certificate chain in bundle"
   ]
  }
 }

@@ -7,7 +7,8 @@ bundled public keys.  It is the Art. 12 "offline reconstruction" artifact.
 Because those keys come from the bundle, trust in the producing server drops
 out only at ``VERIFIED, ATTESTED``, once the Evidence Root is pinned
 (:data:`EVIDENCE_ROOT_FINGERPRINT`, the bootstrap root since 0.6.70).  A
-bundle whose keys do not chain to a pinned root verifies ``SELF-ATTESTED``.  A re-root
+bundle whose keys do not chain to a pinned root verifies as intact, with every
+signature checked against the keys it carries (``SIGNED-BUNDLE-KEYS``).  A re-root
 (ceremony runbook §14) appends to :data:`EVIDENCE_ROOT_FINGERPRINTS` instead
 of replacing the pin, so a bundle certified under the earlier root keeps
 verifying ATTESTED under it, and the result says which root it reached.
@@ -29,11 +30,26 @@ Bundle layout::
                         the seal's full tree
     decisions.csv       optional, derived: one row per leaf for a spreadsheet
     README.md           optional, derived: what each file is, for the auditor
+    guidelines.jsonl    optional: one guideline limit revision per line, its
+                        stored text (``body``), the text's SHA-256
+                        (``body_sha256``) and the leaf of the entry that
+                        sealed it (``leaf_id``)
+    governing-leaves.jsonl
+                        optional, an engagement's export: sealed entries
+                        outside the period that govern it, each under ``leaf``
 
 The two derived files are generated at export, not sealed. A signed manifest
 commits each by the SHA-256 of its bytes under ``companions``, and the
 verifier checks every file it lists: present, and hashing to that value. A
 manifest that lists none is read as before.
+
+When the manifest lists ``guidelines.jsonl``, each of its lines is then
+compared with the sealed entry it names: the text must hash to the line's
+``body_sha256``, and that digest must be the entry's ``payload_sha256`` when
+the bundle holds the entry, in ``leaves.jsonl`` or in a listed
+``governing-leaves.jsonl``. A line whose entry is outside the bundle is not
+a failure: it is counted and a warning says so. The counts are properties of
+the result (``guideline_records`` and the three beside it).
 
 Leaf-hash, chain, and Merkle integrity verify with the standard library alone.
 A seal whose leaves are only partly present (a range- or tenant-filtered
@@ -69,17 +85,18 @@ Three-state result (WS-4).  Integrity (``ok``) and provenance
   signer plus every leaf/seal signer is covered by a deployment certificate that
   chains to the pinned **CogNEXUS Evidence Root** and was valid at signing time.
   A pre-``leaves_digest`` manifest cannot attest — its content set is unbound, so
-  a windowed export cannot exclude a spliced-in certified leaf — and caps at
-  SELF-ATTESTED (re-export to attest).
-* ``VERIFIED, SELF-ATTESTED`` — intact and internally consistent, but the
-  provenance claim rests on the bundle's own keys (no chain, no pinned
-  root, chain invalid, or signers not covered).  Pre-certificate bundles
-  land here by design and **never fail** for lacking a chain.
+  a windowed export cannot exclude a spliced-in leaf signed under the
+  Evidence Root, and caps at SIGNED-BUNDLE-KEYS (re-export to reach ATTESTED).
+* ``VERIFIED, SIGNED (bundle keys)``. Intact, with every signature checked
+  against the keys in the bundle (no chain, no pinned root, chain invalid,
+  or signers not covered).  The ``attestation`` value is ``SIGNED-BUNDLE-KEYS``.
+  Pre-certificate bundles land here by design and **never fail** for lacking
+  a chain.
 
 The trusted keys for leaf/seal signatures still come from the bundle itself
 (backwards compatible); the certificate layer is an *additional* binding of
 those keys to the Evidence Root.  Certificate problems therefore never turn
-an intact bundle into a failure — they cap the claim at SELF-ATTESTED.
+an intact bundle into a failure.  They cap the claim at SIGNED-BUNDLE-KEYS.
 
 Two chain versions.  A v1 chain is Ed25519 throughout and hangs from
 ``root_public_key_pem``.  A hybrid (v2) chain hangs from ``root_keys``, an
@@ -89,7 +106,7 @@ signature of every key its issuer holds is there and verifies.  The versions
 do not mix inside one chain, and a section may carry both chains.  Leaves,
 seals and the manifest are Ed25519 in either case.  Checking a hybrid chain
 needs a ``cryptography`` that has ML-DSA; with one that has none the chain
-is reported as not checked and the claim is capped at SELF-ATTESTED, as it
+is reported as not checked and the claim is capped at SIGNED-BUNDLE-KEYS, as it
 is without ``cryptography`` at all.
 """
 
@@ -112,7 +129,7 @@ _GENESIS_HASH = "0" * 64
 #: Full SHA-256 hex fingerprint of the CogNEXUS Evidence Root public key
 #: (canonical SubjectPublicKeyInfo PEM): the CURRENT pin, always the last
 #: entry of :data:`EVIDENCE_ROOT_FINGERPRINTS`.  Bootstrap root, to be retired
-#: by a hardware ceremony (target 15 February 2027); generated in software on
+#: by a hardware ceremony (early 2027); generated in software on
 #: an offline machine on 23 November 2026.  Its published record is
 #: ``security/evidence_root.json`` in the engine repository.  Overriding at
 #: call time exists for test roots — the CLI states loudly when a non-default
@@ -194,7 +211,7 @@ class VerifyResult:
     partial_seals: int = 0
     partial_seals_proved: int = 0
     warning_details: list[str] = field(default_factory=list)
-    #: "ATTESTED" | "SELF-ATTESTED" when ``ok``; ``None`` when FAILED.
+    #: "ATTESTED" | "SIGNED-BUNDLE-KEYS" when ``ok``; ``None`` when FAILED.
     attestation: Optional[str] = None
     attestation_reasons: list[str] = field(default_factory=list)
     certificates_checked: int = 0
@@ -254,6 +271,38 @@ class VerifyResult:
         is what it was (auditor journey plan, WP 2.6).
         """
         return list(self.__dict__.get("_failures", ()))
+
+    def _guideline_count(self, name: str) -> int:
+        return int(self.__dict__.get("_guidelines", {}).get(name, 0))
+
+    @property
+    def guideline_records(self) -> int:
+        """The lines of ``guidelines.jsonl``, when the signed manifest lists
+        the file and the run reached it; otherwise zero, as are the three
+        counts below. Properties like ``failures``, so the result's fields
+        do not change (auditor journey plan of December 2026, K1).
+        """
+        return self._guideline_count("records")
+
+    @property
+    def guideline_records_matched(self) -> int:
+        """Lines whose ``body_sha256`` is the ``payload_sha256`` of the entry
+        they name, found in the bundle, and whose text, when the line holds
+        it, hashes to that digest."""
+        return self._guideline_count("matched")
+
+    @property
+    def guideline_records_not_compared(self) -> int:
+        """Lines whose entry is not in the bundle (saved outside the window,
+        or naming none): nothing sealed to compare them with. Not a failure,
+        and said in ``warnings``."""
+        return self._guideline_count("not_compared")
+
+    @property
+    def guideline_records_without_text(self) -> int:
+        """Lines that hold a digest and no text (a Controlled engagement's
+        export): no text was hashed. Said in ``warnings``."""
+        return self._guideline_count("without_text")
 
     def _fail(self, seq: Optional[int], msg: str) -> "VerifyResult":
         self.ok = False
@@ -531,6 +580,27 @@ def _profile_folder_files(path: Path, profile: Any) -> list[str]:
         return sorted(n for n in zf.namelist() if n.startswith(prefix) and not n.endswith("/"))
 
 
+#: The companion that holds the guideline limit revisions, and the file of an
+#: engagement's export that holds the entries sealed outside its period. Must
+#: match ``application/services/evidence_guidelines.py::FILE_NAME`` and
+#: ``application/services/governing_records.py::FILE_NAME``.
+_GUIDELINES_FILE = "guidelines.jsonl"
+_GOVERNING_FILE = "governing-leaves.jsonl"
+
+
+def _companion_file_bytes(path: Path, name: str) -> Optional[bytes]:
+    """The bytes of the bundle's file *name*, or ``None`` when the bundle has
+    none."""
+    if path.is_dir():
+        member = path / name
+        return member.read_bytes() if member.is_file() else None
+    with zipfile.ZipFile(path) as zf:
+        try:
+            return zf.read(name)
+        except KeyError:
+            return None
+
+
 def _companion_file_digest(path: Path, name: str) -> Optional[str]:
     """:func:`_companion_digest` of the bundle's file *name*, read as bytes in
     blocks (a CSV's CRLF stays CRLF), or ``None`` when the bundle has none."""
@@ -800,6 +870,18 @@ def _handover_unregistered_warning(retiring: str, successor: str,
     return f"{pair}; neither key is in the bundle"
 
 
+def _guideline_records(count: int) -> str:
+    return f"{count:,} guideline record{'' if count == 1 else 's'}"
+
+
+def _guidelines_not_compared(count: int) -> str:
+    return f"{_guideline_records(count)} not compared (change entry not in this bundle)"
+
+
+def _guidelines_without_text(count: int) -> str:
+    return f"{_guideline_records(count)} without text (digest only, no text to hash)"
+
+
 #: The warnings a filtered export always shows, matched whole: what the text
 #: path labels ``Expected:``. Everything else, a warning a later release adds
 #: included, is ``Check:`` (auditor journey plan, WP 2.5). The summaries and
@@ -813,13 +895,18 @@ _EXPECTED_WARNINGS = tuple(
     r"gap before \S+ \(bundle carries only seals over these records\)\Z",
     r"seal \S+: [0-9]+/[0-9]+ leaves present, (?:proved by inclusion|root not recomputed)\Z",
     r"handover \S+->\S+ sound; (?:no public key for \S+|neither key is in the bundle)\Z",
+    # A guideline revision saved outside the window has its entry outside the
+    # bundle, and a Controlled engagement's file holds no text.
+    r"[0-9][0-9,]* guideline records? not compared \(change entry not in this bundle\)\Z",
+    r"[0-9][0-9,]* guideline records? without text \(digest only, no text to hash\)\Z",
 ))
 
 
 def warning_label(warning: str) -> str:
     """``"Expected"`` for a warning every filtered export shows (a seq gap, a
     seal chain gap, a partly present seal, a sound handover whose key the
-    export does not carry), ``"Check"`` for any other: something to act on
+    export does not carry, a guideline record whose entry or text the export
+    does not carry), ``"Check"`` for any other: something to act on
     before relying on the result. The text path prints it before the
     warning; ``warnings`` and ``--json`` keep the text alone."""
     if any(p.match(warning) for p in _EXPECTED_WARNINGS):
@@ -1440,37 +1527,37 @@ def _evaluate_attestation(
     """Set ``res.attestation`` for an intact bundle.
 
     Never fails the bundle: every problem here caps the claim at
-    SELF-ATTESTED and is named in ``attestation_reasons``.  The chain may
+    SIGNED-BUNDLE-KEYS and is named in ``attestation_reasons``.  The chain may
     reach any of *root_fingerprints*; the one it reached is recorded on the
     result, flagged when it is in *retired_roots* (a pin a re-root replaced).
     """
-    def self_attested(reason: str) -> None:
-        res.attestation = "SELF-ATTESTED"
+    def signed_bundle_keys(reason: str) -> None:
+        res.attestation = "SIGNED-BUNDLE-KEYS"
         res.attestation_reasons.append(reason)
 
     if not certs or not (certs.get("deployment_certificates")
                          or certs.get("issuing_certificates")):
-        return self_attested("no certificate chain in bundle")
+        return signed_bundle_keys("no certificate chain in bundle")
     if res.signatures_skipped:
-        return self_attested("cryptography not installed, chain not checked")
+        return signed_bundle_keys("cryptography not installed, chain not checked")
     # ATTESTED requires a signed manifest we could verify: it is the only
     # thing that bounds the record set (its committed first_seq/last_seq/
     # leaf_count, cross-checked in verify_bundle). Without it the coverage
     # loops below run vacuously over whatever leaves happen to be present, so
     # an emptied or prefix-truncated bundle would attest to a record set an
-    # attacker chose. No trusted manifest → cap at SELF-ATTESTED.
+    # attacker chose. No manifest whose signature checked → cap at SIGNED-BUNDLE-KEYS.
     if not manifest_trusted:
-        return self_attested(
+        return signed_bundle_keys(
             "no verifiable signed manifest, so the record set is not attested")
     if not root_fingerprints:
-        return self_attested(
+        return signed_bundle_keys(
             "no Evidence Root fingerprint pinned (pre-ceremony verifier)")
 
     deploy, reason, checked, notes = _validated_chains(certs, root_fingerprints)
     res.certificates_checked += checked
     res.attestation_reasons.extend(notes)
     if reason is not None:
-        return self_attested(reason)
+        return signed_bundle_keys(reason)
 
     def name_root(reached: Iterable[str]) -> None:
         matched = _latest_pinned(reached, root_fingerprints)
@@ -1513,12 +1600,12 @@ def _evaluate_attestation(
 
     for leaf in leaves:
         if not covered(leaf.get("signer_key_id"), _parse_ts(leaf.get("created_at"))):
-            return self_attested(
+            return signed_bundle_keys(
                 f"leaf seq {leaf.get('seq')} lacks a certificate valid at "
                 "signing time")
     for seal in seals:
         if not covered(seal.get("signer_key_id"), _parse_ts(seal.get("sealed_at"))):
-            return self_attested(
+            return signed_bundle_keys(
                 f"seal {seal.get('seal_id')} was not certified at signing time")
 
     # The signed manifest is the only thing that binds the record SET (its
@@ -1536,7 +1623,7 @@ def _evaluate_attestation(
     signer_roots = [root for cert, root in deploy
                     if signer_pem and _canonical_pem(cert.get("public_key") or "") == signer_pem]
     if not signer_roots:
-        return self_attested(
+        return signed_bundle_keys(
             "manifest signer is not a certified deployment key")
     used.add(_latest_pinned(signer_roots, root_fingerprints) or signer_roots[0])
 
@@ -1546,9 +1633,9 @@ def _evaluate_attestation(
     # not enough to exclude a genuine certified leaf spliced into a deleted
     # interior slot. Only a signed ``leaves_digest`` binds the exact
     # (seq, leaf_hash) set. Its absence (pre-digest / in-flight bundles) caps the
-    # claim at SELF-ATTESTED; re-export from an updated deployment to attest.
+    # claim at SIGNED-BUNDLE-KEYS; re-export from an updated deployment to reach ATTESTED.
     if not manifest_binds_content:
-        return self_attested(
+        return signed_bundle_keys(
             "no leaves_digest, so the exact leaf set is not bound")
 
     res.attestation = "ATTESTED"
@@ -1627,6 +1714,13 @@ def _load_bundle(path: Path) -> dict[str, Any]:
         for name in (listed if isinstance(listed, dict) else ())
         if _companion_name_ok(name)
     }
+    # The guideline records, read only when the manifest lists their file,
+    # and the governing entries only when it lists both (_verify_guidelines).
+    guidelines = governing = None
+    if _GUIDELINES_FILE in companions:
+        guidelines = _companion_file_bytes(path, _GUIDELINES_FILE)
+        if guidelines is not None and _GOVERNING_FILE in companions:
+            governing = _companion_file_bytes(path, _GOVERNING_FILE)
     # The framework profile folder the manifest commits under
     # ``profile_files`` (WP 2.4): each listed file's digest, and every file
     # the folder holds, so one added after export is named. Only names of
@@ -1642,6 +1736,7 @@ def _load_bundle(path: Path) -> dict[str, Any]:
     return {"leaves": leaves, "seals": seals, "keys": keys,
             "manifest": manifest, "certificates": certificates,
             "rotations": rotations, "proofs": proofs, "companions": companions,
+            "guidelines": guidelines, "governing": governing,
             "profile_files": profile_files, "profile_present": profile_present}
 
 
@@ -1779,6 +1874,8 @@ def _verify_bundle_body(res: VerifyResult, path: Path,
         failed = _verify_manifest_record_set(res, manifest, leaf_by_seq, leaves, seals, proofs,
                                              verified=manifest_trusted,
                                              companions=bundle.get("companions") or {},
+                                             guidelines=bundle.get("guidelines"),
+                                             governing=bundle.get("governing"),
                                              profile_files=bundle.get("profile_files") or {},
                                              profile_present=bundle.get("profile_present") or [])
         if failed is not None and _halt(res):
@@ -1806,9 +1903,9 @@ def _verify_bundle_body(res: VerifyResult, path: Path,
         )
     except Exception:  # noqa: BLE001
         # Provenance is a *cap*, never a failure (see module docstring): a
-        # malformed certificate structure degrades to SELF-ATTESTED, it does
+        # malformed certificate structure degrades to SIGNED-BUNDLE-KEYS, it does
         # not crash or fail an otherwise-intact bundle.
-        res.attestation = "SELF-ATTESTED"
+        res.attestation = "SIGNED-BUNDLE-KEYS"
         res.attestation_reasons.append(
             "certificate chain is malformed, so provenance was not checked")
     return res
@@ -2282,13 +2379,17 @@ def _verify_manifest_record_set(res: VerifyResult, manifest: dict[str, Any],
                                 proofs: list[dict[str, Any]], *,
                                 verified: bool = True,
                                 companions: Optional[dict[str, Optional[str]]] = None,
+                                guidelines: Optional[bytes] = None,
+                                governing: Optional[bytes] = None,
                                 profile_files: Optional[dict[str, Optional[str]]] = None,
                                 profile_present: Optional[list[str]] = None,
                                 ) -> Optional[VerifyResult]:
     """Step 5, for a trusted manifest: the record set it commits to against
     the leaves, seals and inclusion proofs present, then the readable
     companions it lists against the files present (*companions*: name ->
-    digest of the bundle's file, ``None`` when absent). ``verified=False`` is
+    digest of the bundle's file, ``None`` when absent), then each guideline
+    record against its entry (*guidelines* and *governing*: the bytes of
+    those two files when the manifest lists them). ``verified=False`` is
     a manifest signed by a bundle key and read without cryptography: the
     same check, and a mismatch may then also be the manifest edited, which
     the failure says.
@@ -2380,6 +2481,9 @@ def _verify_manifest_record_set(res: VerifyResult, manifest: dict[str, Any],
     failed = _verify_companions(res, manifest, companions or {}, verified=verified)
     if failed is not None and _halt(res):
         return failed
+    failed = _verify_guidelines(res, guidelines, governing, leaves)
+    if failed is not None and _halt(res):
+        return failed
     return _verify_profile_files(res, manifest, profile_files or {}, profile_present or [],
                                  verified=verified)
 
@@ -2453,4 +2557,100 @@ def _verify_companions(res: VerifyResult, manifest: dict[str, Any],
             continue
         if _halt(res):
             return res
+    return None if res.ok else res
+
+
+def _json_object(raw: bytes) -> Optional[dict[str, Any]]:
+    """One line of a JSON Lines file as an object, or ``None``: not UTF-8,
+    not JSON, not an object, or holding a constant JSON does not have
+    (``NaN``), which a strict reader refuses."""
+    def refuse(name: str) -> None:
+        raise ValueError(name)
+
+    try:
+        record = json.loads(raw.decode("utf-8"), parse_constant=refuse)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _guideline_entries(leaves: list[dict[str, Any]],
+                       governing: Optional[bytes]) -> dict[str, Any]:
+    """``{leaf_id: payload_sha256}`` of the sealed entries the bundle holds:
+    the leaves of ``leaves.jsonl`` first, then the ``leaf`` of each line of
+    ``governing-leaves.jsonl``. The first entry of an id is the one kept."""
+    entries: dict[str, Any] = {}
+    held = [*leaves, *((_json_object(raw) or {}).get("leaf") for raw in (governing or b"").split(b"\n"))]
+    for leaf in held:
+        if isinstance(leaf, dict) and isinstance(leaf.get("leaf_id"), str):
+            entries.setdefault(leaf["leaf_id"], leaf.get("payload_sha256"))
+    return entries
+
+
+def _guideline_record_problem(raw: bytes, entries: dict[str, Any],
+                              counts: dict[str, int]) -> Optional[str]:
+    """What is wrong with one line of ``guidelines.jsonl``, or ``None``,
+    counting the line in *counts* when nothing is."""
+    record = _json_object(raw)
+    if record is None:
+        return "malformed record"
+    digest, body, leaf_id = record.get("body_sha256"), record.get("body"), record.get("leaf_id")
+    if (not isinstance(digest, str) or not (body is None or isinstance(body, str))
+            or not (leaf_id is None or isinstance(leaf_id, str))):
+        return "malformed record"
+    if body is not None:
+        try:
+            hashed = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        except UnicodeEncodeError:  # a lone surrogate: no text hashes to anything
+            hashed = None
+        if hashed != digest:
+            return "text does not hash to body_sha256"
+    if leaf_id is None or leaf_id not in entries:
+        counts["not_compared"] += 1
+    elif entries[leaf_id] != digest:
+        return "body_sha256 is not the change entry's payload_sha256"
+    else:
+        counts["matched"] += 1
+    if body is None:
+        counts["without_text"] += 1
+    return None
+
+
+def _verify_guidelines(res: VerifyResult, guidelines: Optional[bytes],
+                       governing: Optional[bytes],
+                       leaves: list[dict[str, Any]]) -> Optional[VerifyResult]:
+    """Each line of ``guidelines.jsonl`` against the sealed entry it names
+    (auditor journey plan of December 2026, K1): the steps the bundle's
+    README gives to make by hand, and no more. Checked after the companions,
+    so the file is the one the signed manifest commits.
+
+    A line is canonical JSON ended by a line feed (a text may hold U+2028,
+    so the file is split on line feeds alone). Its ``body``, when the line
+    holds one, must hash to its ``body_sha256``; and that digest must be the
+    ``payload_sha256`` of the entry whose ``leaf_id`` the line names, when
+    the bundle holds that entry (:func:`_guideline_entries`). A line whose
+    entry is outside the bundle, or whose text is withheld, is counted and
+    said in ``warnings``, never failed. The entry's action, the stretch in
+    force and whether the file holds every revision are not checked.
+
+    *guidelines* is ``None`` for a bundle whose manifest lists no such file
+    (or that lacks it, which the companions check has failed): nothing is
+    read and nothing is said.
+    """
+    if guidelines is None:
+        return None
+    entries = _guideline_entries(leaves, governing)
+    lines = [(number, raw) for number, raw in enumerate(guidelines.split(b"\n"), 1) if raw.strip()]
+    counts = {"records": len(lines), "matched": 0, "not_compared": 0, "without_text": 0}
+    res.__dict__["_guidelines"] = counts
+    for number, raw in lines:
+        problem = _guideline_record_problem(raw, entries, counts)
+        if problem is not None:
+            res._fail(None, f"{_GUIDELINES_FILE} line {number}: {problem}")
+            if _halt(res):
+                return res
+    if counts["not_compared"]:
+        res.warnings.append(_guidelines_not_compared(counts["not_compared"]))
+    if counts["without_text"]:
+        res.warnings.append(_guidelines_without_text(counts["without_text"]))
     return None if res.ok else res

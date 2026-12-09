@@ -192,7 +192,7 @@ def test_the_counts_are_fields_and_the_per_record_lines_are_kept(tmp_path, signe
 def test_the_verdict_and_the_rest_of_the_result_are_unchanged(tmp_path, signer):
     r = verify_bundle(_tenant_bundle(tmp_path, signer))
     assert r.ok and r.error is None and r.first_bad_seq is None
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == ["no certificate chain in bundle"]
     # 8 leaves, 6 seals and the manifest.
     assert r.signatures_checked == 15 and not r.signatures_skipped
@@ -274,7 +274,7 @@ def test_cli_prints_one_line_per_kind(tmp_path, signer, capsys):
     for line in _PER_RECORD:
         assert line not in out
     assert "(--verbose lists the 15 per-record warnings)" in out
-    assert "VERIFIED, SELF-ATTESTED" in out
+    assert "VERIFIED, SIGNED (bundle keys)" in out
 
 
 def test_cli_verbose_prints_the_per_record_lines(tmp_path, signer, capsys):

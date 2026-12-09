@@ -16,7 +16,7 @@ import pytest
 
 from artzain import cli
 
-NOTICE = ("Self-attested. This is a replay of attack-pattern fixtures written by CogNEXUS Labs "
+NOTICE = ("Replay result. This is a replay of attack-pattern fixtures written by CogNEXUS Labs "
           "against this team's policy on this deployment. It is not a benchmark score, and it "
           "says nothing about an attack outside the set.")
 
@@ -111,10 +111,10 @@ def test_a_refusal_is_reported_with_the_engines_reason(engine):
     assert text == ""
 
 
-def test_the_help_says_it_is_a_dry_run_and_self_attested(capsys):
+def test_the_help_says_it_is_a_dry_run_and_a_replay(capsys):
     with pytest.raises(SystemExit):
         cli.main(["redteam", "run", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "nothing is sealed, billed or counted" in text
-    assert "self-attested" in text
+    assert "a replay" in text
     assert "not a benchmark score" in text

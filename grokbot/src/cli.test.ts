@@ -1273,7 +1273,7 @@ describe("grokbot-artzain evidence", () => {
     expect(verifyAt).toBeGreaterThan(exportAt);
     expect(run.stdout).toContain(
       "With artzain 0.6.70 or later, receipts verify as ATTESTED when the deployment " +
-        "holds a certificate under the Evidence Root, and as SELF-ATTESTED when it does not.",
+        "holds a certificate under the Evidence Root, and as SIGNED (bundle keys) when it does not.",
     );
     expect(run.stdout).not.toContain("until the Evidence Root is published");
     expect(run.stdout).not.toContain("VERIFIED");
@@ -1292,7 +1292,7 @@ describe("grokbot-artzain evidence", () => {
     expect(run.status, run.stderr).toBe(2);
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain("no sealed decision");
-    expect(run.stderr).not.toContain("SELF-ATTESTED");
+    expect(run.stderr).not.toContain("SIGNED (bundle keys)");
     expect(run.stderr).not.toContain("artzain audit");
     expect(run.stderr).not.toContain(key);
     expect(seen).toEqual([`GET /api/v1/audit/decisions?decision=${REVIEW}`]);

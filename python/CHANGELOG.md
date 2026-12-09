@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.6.75
+
+### Fixed
+
+- **The README names the verdict the verifier prints.** The package's page
+  still gave `SELF-ATTESTED` as the verdict of an intact bundle signed under
+  its own keys, in three places, and said every bundle verifies that way.
+  It now names `VERIFIED, SIGNED (bundle keys)` and the `--json` value
+  `SIGNED-BUNDLE-KEYS`, and says a bundle from a deployment that holds a
+  certificate under the Evidence Root verifies as `ATTESTED`, as it has
+  since 0.6.70. A test holds the page to the verdicts the command prints.
+
+### Changed
+
+- **An intact bundle signed under its own keys reports `SIGNED-BUNDLE-KEYS`.**
+  `artzain audit verify --json` and `artzain licence verify` set `attestation`
+  to `SIGNED-BUNDLE-KEYS` where they set `SELF-ATTESTED`. `ATTESTED` is
+  unchanged, and so are the exit codes. The printed line is `VERIFIED, SIGNED
+  (bundle keys): leaf hashes, chain links, Merkle roots and signatures
+  intact.` The reason line is `signed under bundle keys because: <reason>`.
+  A reader that matched `SELF-ATTESTED`, or grepped the old verdict line,
+  matches these strings instead.
+- **`artzain audit verify` compares each guideline record with its change
+  entry.** A bundle that holds guideline limits ships `guidelines.jsonl`,
+  one revision a line, and the verifier checked that file against the digest
+  the signed manifest commits and no further. It now reads each line as
+  well. The text (`body`) must hash to the line's `body_sha256`, and that
+  digest must be the `payload_sha256` of the sealed entry whose `leaf_id`
+  the line names, when the bundle holds that entry in `leaves.jsonl` or in
+  `governing-leaves.jsonl`. Either difference fails the bundle and names the
+  line, for example `guidelines.jsonl line 2: text does not hash to
+  body_sha256`. A line whose entry is outside the bundle (a revision saved
+  before the window) is not a failure: the report counts the lines that
+  match, as in `guideline records:  1 of 2 match their change entries`, and
+  a warning labelled `Expected:` says how many were not compared. A line
+  with a digest and no text (a Controlled engagement's export) is compared
+  by its digest, and a warning says no text was hashed. For such a bundle
+  `--json` carries `guideline_records`, `guideline_records_matched`,
+  `guideline_records_not_compared` and `guideline_records_without_text`, and
+  `VerifyResult` has the same four as properties. The check needs no
+  `cryptography`. A bundle whose manifest lists no `guidelines.jsonl`
+  verifies and prints as it did. Not checked: the entry's action, the dates
+  in force, and whether the file holds every revision.
+- **`artzain audit sample` takes `--guideline` and `--limit-result`.** The
+  two filters read the guideline limit columns at the end of an export's
+  `decisions.csv` (`guideline_id` and `limit_result`), and mean what the same
+  two filters mean on a sample sheet in the ArtzAIn dashboard's auditor page:
+  with the same seed, size and filters over the same period, the command
+  selects the entries the sheet holds. `--guideline <id>` samples only the
+  rows that guideline limit was checked on, whichever revision and whatever
+  the result; the id is compared in upper case. `--limit-result` takes
+  `within`, `over` or `no_value` and samples only the rows where a check had
+  that result. Together they name one check: the guideline's own result, not
+  another limit's on the same decision. A log-only limit's checks are not in
+  the columns, so neither filter selects by one.
+- **Filters that cannot be read, or that match nothing, are refused.** A
+  `decisions.csv` without the limit columns (a bundle exported before they
+  were added) is refused with `FAILED: decisions.csv has no guideline limit
+  columns`: export the period again. A value that is not a guideline's id,
+  limit cells that do not line up, and filters no row matches (`FAILED: no
+  row of decisions.csv matches ...`, as the product refuses an empty
+  population) exit `1` and write nothing. `--outcome` alone behaves as
+  before.
+- **`sample.json` records every filter.** A new `filters` object holds
+  `outcomes`, `guideline` and `limit_result`, `null` where none was used, so
+  a sample can be drawn again from its own record: the seed, the size asked
+  for and the filters. The method's name (`sha256-leaf-id-rank-v1`) and the
+  other fields are unchanged.
+
 ## 0.6.74
 
 ### Fixed

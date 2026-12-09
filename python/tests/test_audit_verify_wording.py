@@ -2,9 +2,10 @@
 warning (auditor journey plan, WP 2.5; decision D8, approved 13 November
 2026).
 
-The verdict line keeps its machine-read token (``VERIFIED, SELF-ATTESTED``)
-and its text. Under it, one line says in plain words what held, and one says
-what the keys are tied to. Each warning on the text path starts
+The printed verdict is ``VERIFIED, SIGNED (bundle keys)``. ``--json`` keeps
+the attestation value ``SIGNED-BUNDLE-KEYS``. Under the verdict, one line
+says in plain words what held, and one says what the keys are tied to.
+Each warning on the text path starts
 ``Expected:`` (what a filtered export always shows) or ``Check:`` (something
 to act on); one this release does not know reads ``Check:``. The result's
 ``warnings`` and the ``--json`` output keep the warning text as it was, so a
@@ -24,8 +25,10 @@ from artzain import cli
 from artzain.audit_verify import VerifyResult, warning_label
 
 _HELD = "Every entry matches its hash and links to the one before, and each seal covers its entries."
-_SELF = ("The signatures check against keys in this bundle; nothing yet ties those keys to the "
-         "CogNEXUS Labs Evidence Root.")
+_SIGNED = (
+    "Every signature checks against the keys in this bundle. The bundle's "
+    "deployment did not hold a certificate under the CogNEXUS Labs Evidence "
+    "Root when it signed.")
 #: Decision D8's line for ATTESTED, word for word.
 _ATTESTED = "The signing keys chain to the CogNEXUS Labs Evidence Root."
 
@@ -39,27 +42,33 @@ def _run(monkeypatch, result: VerifyResult, *argv):
 
 
 def _intact(**fields) -> VerifyResult:
-    res = VerifyResult(ok=True, attestation="SELF-ATTESTED", leaves_checked=5, seals_checked=1,
+    res = VerifyResult(ok=True, attestation="SIGNED-BUNDLE-KEYS", leaves_checked=5, seals_checked=1,
                        signatures_checked=6)
     for k, v in fields.items():
         setattr(res, k, v)
     return res
 
 
-def test_a_self_attested_bundle_says_what_held_and_what_the_keys_are_tied_to(monkeypatch):
+def test_a_signed_bundle_keys_result_says_what_held_and_what_the_keys_are_tied_to(monkeypatch):
     code, lines = _run(monkeypatch, _intact())
 
     assert code == 0
-    i = lines.index("VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots and signatures intact.")
-    assert " ".join(lines[i + 1:i + 5]) == f"{_HELD} {_SELF}"
-    assert i + 5 == len(lines) or lines[i + 5].startswith("  self-attested because")
+    i = next(n for n, line in enumerate(lines)
+             if line.startswith("VERIFIED, SIGNED (bundle keys):"))
+    start = i + 2 if lines[i + 1] == "intact." else i + 1
+    body = []
+    for line in lines[start:]:
+        if line.startswith("  "):
+            break
+        body.append(line)
+    assert " ".join(body) == f"{_HELD} {_SIGNED}"
     assert all(len(line) <= 90 for line in lines)
 
 
 def test_without_cryptography_the_second_line_says_no_signature_was_checked(monkeypatch):
     code, lines = _run(monkeypatch, _intact(signatures_skipped=True, signatures_checked=0))
 
-    i = lines.index("VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots intact.")
+    i = lines.index("VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots intact.")
     assert " ".join(lines[i + 1:i + 4]) == (
         f"{_HELD} No signature was checked: install 'artzain[verify]' and run again before relying on this.")
 
@@ -145,7 +154,7 @@ def test_the_attested_line_is_d8s_word_for_word(monkeypatch):
 @pytest.mark.parametrize("root", ["the CogNEXUS Labs Evidence Root", "the root you supplied",
                                   "a retired CogNEXUS Labs root"])
 def test_no_verdict_explanation_line_says_certified(root):
-    explanations = [cli._HELD_LINE, cli._SELF_ATTESTED_LINE, cli._signing_keys_line(root)]
+    explanations = [cli._HELD_LINE, cli._SIGNED_BUNDLE_KEYS_LINE, cli._signing_keys_line(root)]
 
     assert cli._signing_keys_line(root) == f"The signing keys chain to {root}."
     assert not [line for line in explanations if "certified" in line.lower()]
