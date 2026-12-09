@@ -1,14 +1,28 @@
 {
   "kind": "artzain.openshell.compat",
   "version": 2,
-  "serial": 34,
+  "serial": 35,
   "pairs": [
+    {
+      "artzain": "0.6.75",
+      "openshell": "0.1.12",
+      "verified": "2026-12-09",
+      "conformance_run": 48413964478,
+      "connect_script_sha256": "a329e27649485b055c79e76f5a831455b65c9484fb764a74b38ef8eb836f48b1"
+    },
     {
       "artzain": "0.6.74",
       "openshell": "0.1.12",
       "verified": "2026-12-09",
       "conformance_run": 48206592692,
       "connect_script_sha256": "d5c76442b43ba6fe8c578db767dbd94c04b1ea5244f1091691724f7226d5f95e"
+    },
+    {
+      "artzain": "0.6.75",
+      "openshell": "0.1.11",
+      "verified": "2026-12-09",
+      "conformance_run": 48413964478,
+      "connect_script_sha256": "a329e27649485b055c79e76f5a831455b65c9484fb764a74b38ef8eb836f48b1"
     },
     {
       "artzain": "0.6.74",

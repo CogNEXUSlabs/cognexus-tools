@@ -1,4 +1,4 @@
 # Written by scripts/lock_openshell_sidecar_image.py --artzain. Do not edit by hand.
-# The artzain wheel as PyPI serves it (artzain-0.6.74-py3-none-any.whl).
-artzain==0.6.74 \
-    --hash=sha256:406fe2af8ebff4190db4cbae4ee999b6efb2f364d8e908bafde68a7f81783a0e
+# The artzain wheel as PyPI serves it (artzain-0.6.75-py3-none-any.whl).
+artzain==0.6.75 \
+    --hash=sha256:117122368478282cbe3c639511dd2094783ebe34eca448ce1a0e0b05fb1d778f
