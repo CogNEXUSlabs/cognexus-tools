@@ -4,6 +4,19 @@ All notable changes to `@cognexuslabs/artzain`. Headings are the bare
 version (`## 0.1.5`): the mirror's `publish-npm.yml` cuts the GitHub release
 notes for tag `sdk-ts-v<version>` from the matching section.
 
+## 0.1.15
+
+### Added
+
+- **A vote carries the guideline limits it checked.** `AgentVote` has an
+  optional `limits` field: on the `guideline-limit` and
+  `guideline-limit-log` votes, one `GuidelineLimitRecord` per limit checked
+  (the limit, the revision, the argument read, the maximum and its unit, the
+  value found, where it came from, and whether it was within or over), and
+  `null` on every other vote. An engine older than the field omits it, so it
+  is typed as optional. Types only: `decide()` sends and reads the same
+  request and response as 0.1.14.
+
 ## 0.1.14
 
 ### Fixed

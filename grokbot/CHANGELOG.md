@@ -8,6 +8,20 @@ From 0.1.10, a section starts with `Upgrade:` (`none`, `recommended` or
 be), then `### Added`, `### Fixed` and `### Changed`. One bullet says
 whether the command, the library or the skill text changed.
 
+## 0.1.15
+
+Upgrade: none
+Needs: no engine change. The skill text is unchanged apart from its two version lines; a saved skill can be compared again with `grokbot-artzain skill --check <path>`.
+
+### Added
+
+- **A vote carries the guideline limits it checked.** The library's `AgentVote` has an optional `limits` field: on the `guideline-limit` and `guideline-limit-log` votes, one `GuidelineLimitRecord` per limit checked, and `null` on every other vote. An engine older than the field omits it. The same type as `@cognexuslabs/artzain` 0.1.15.
+
+### Changed
+
+- **Docs:** the README says that a message to another Bot (`send_agent_message`) is not an external send, so `GB-EXT-MSG` does not apply to it and a brief that mentions an email, a LinkedIn post or a tweet needs no approval phrase. The engine change is in artzain 0.6.74 and on the hosted service.
+- **The command, the library, and the skill text:** the command did not change; the library's types did; the skill text changed only in its two version lines.
+
 ## 0.1.14
 
 Upgrade: recommended
