@@ -4,6 +4,15 @@ All notable changes to `@cognexuslabs/openclaw-artzain`. Headings are the
 bare version (`## 0.2.2`): the mirror's `publish-npm.yml` cuts the GitHub
 release notes for tag `openclaw-v<version>` from the matching section.
 
+## 0.2.12
+
+### Added
+
+- A vote's type carries the optional `limits` field the engine sends on the
+  `guideline-limit` and `guideline-limit-log` votes, the same
+  `GuidelineLimitRecord` as `@cognexuslabs/artzain` 0.1.15. Types only: the
+  plugin's behaviour is unchanged.
+
 ## 0.2.11
 
 ### Changed
