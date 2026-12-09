@@ -90,7 +90,7 @@ def test_a_bundle_with_its_companions_verifies(tmp_path, signer):
     result = verify_bundle(_companions_bundle(tmp_path, signer))
 
     assert result.ok, (result.error, result.warnings)
-    assert result.attestation == "SELF-ATTESTED"
+    assert result.attestation == "SIGNED-BUNDLE-KEYS"
 
 
 @requires_crypto

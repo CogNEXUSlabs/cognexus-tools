@@ -948,18 +948,22 @@ def failure_lines(seq, error: str) -> list[str]:
 
 
 def verified_line(state: str, signatures_skipped: bool) -> str:
+    # The JSON value stays SIGNED-BUNDLE-KEYS. The printed token is the label.
+    label = "SIGNED (bundle keys)" if state == "SIGNED-BUNDLE-KEYS" else state
     signatures = "" if signatures_skipped else " and signatures"
-    return (f"VERIFIED, {state}: leaf hashes, chain links, Merkle roots"
+    return (f"VERIFIED, {label}: leaf hashes, chain links, Merkle roots"
             f"{signatures} intact.")
 
 
 #: What the verdict line means, in plain words (auditor journey plan, WP 2.5;
-#: decision D8). The verdict line itself, with its machine-read token, does
-#: not change.
+#: decision D8, revised). The printed token is the label. ``--json`` keeps
+#: the attestation value.
 _HELD_LINE = ("Every entry matches its hash and links to the one before, and each seal "
               "covers its entries.")
-_SELF_ATTESTED_LINE = ("The signatures check against keys in this bundle; nothing yet ties "
-                       "those keys to the CogNEXUS Labs Evidence Root.")
+_SIGNED_BUNDLE_KEYS_LINE = (
+    "Every signature checks against the keys in this bundle. The bundle's "
+    "deployment did not hold a certificate under the CogNEXUS Labs Evidence "
+    "Root when it signed.")
 _SIGNATURES_SKIPPED_LINE = ("No signature was checked: install 'artzain[verify]' and run "
                             "again before relying on this.")
 
@@ -971,10 +975,27 @@ def _wrapped(text: str) -> list[str]:
     return textwrap.wrap(text, width=90)
 
 
+def _reason_lines(reason: str) -> list[str]:
+    """The reason a bundle is signed under its own keys, within 90 columns."""
+    import textwrap
+
+    return textwrap.wrap(
+        f"  signed under bundle keys because: {reason}",
+        width=90,
+        subsequent_indent="    ",
+    )
+
+
 def _warning_line(warning: str) -> str:
     from artzain.audit_verify import warning_label
 
     return f"  {warning_label(warning)}: {warning}"
+
+
+def _guideline_records_line(matched: int, records: int) -> str:
+    """How many lines of ``guidelines.jsonl`` match their change entries, of
+    how many. The warnings under it say what the rest are."""
+    return f"  guideline records:  {matched} of {records} match their change entries"
 
 
 def _signing_keys_line(root: str) -> str:
@@ -993,6 +1014,8 @@ def audit_verify_sample_lines() -> list[str]:
     from artzain.audit_verify import (
         _PER_RECORD_SUMMARIES,
         _SEAL_CHAIN_GAPS_COVERING,
+        _guidelines_not_compared,
+        _guidelines_without_text,
         _handover_unregistered_warning,
         _partial_seal_detail,
         _record_set_error,
@@ -1015,6 +1038,7 @@ def audit_verify_sample_lines() -> list[str]:
         "  signatures:         SKIPPED (install 'artzain[verify]')",
         "  signatures checked: 12105",
         "  certificates:       12105 checked",
+        _guideline_records_line(12105, 12105),
         _ROOT_OVERRIDE_LINE,
     ]
     warnings = [
@@ -1035,6 +1059,9 @@ def audit_verify_sample_lines() -> list[str]:
     ]
     warnings.extend(summary.format(n=count) for summary in _PER_RECORD_SUMMARIES.values())
     warnings.append(_SEAL_CHAIN_GAPS_COVERING.format(n=count))
+    for records in (12105, 1):
+        warnings.append(_guidelines_not_compared(records))
+        warnings.append(_guidelines_without_text(records))
     lines.extend(f"  ! {warning}" for warning in warnings)
     lines.append("  per-record warnings:")
     details = [
@@ -1047,9 +1074,9 @@ def audit_verify_sample_lines() -> list[str]:
     lines.extend(f"    - {detail}" for detail in details)
     lines.append(f"  (--verbose lists the {count} per-record warnings)")
     lines.append("")
-    for state in ("SELF-ATTESTED", "ATTESTED"):
-        lines.append(verified_line(state, signatures_skipped=False))
-        lines.append(verified_line(state, signatures_skipped=True))
+    for state in ("SIGNED-BUNDLE-KEYS", "ATTESTED"):
+        lines.extend(_wrapped(verified_line(state, signatures_skipped=False)))
+        lines.extend(_wrapped(verified_line(state, signatures_skipped=True)))
     lines.append("Notes on the certificate chain:")
     reasons = [
         "no certificate chain in bundle",
@@ -1068,7 +1095,7 @@ def audit_verify_sample_lines() -> list[str]:
         f"issuing certificate {'C' * 16} signature invalid",
     ]
     for reason in reasons:
-        lines.append(f"  self-attested because: {reason}")
+        lines.extend(_reason_lines(reason))
         lines.append(f"  - {reason}")
     lines.append("  - " + _retired_root_note("ab" * 32))
     for root in (
@@ -1077,7 +1104,7 @@ def audit_verify_sample_lines() -> list[str]:
         "the CogNEXUS Labs Evidence Root",
     ):
         lines.append(_signing_keys_line(root))
-    for sentence in (_HELD_LINE, _SELF_ATTESTED_LINE, _SIGNATURES_SKIPPED_LINE):
+    for sentence in (_HELD_LINE, _SIGNED_BUNDLE_KEYS_LINE, _SIGNATURES_SKIPPED_LINE):
         lines.extend(_wrapped(sentence))
     clauses = [
         f"first_seq {prev}, expected {seq}",
@@ -1131,6 +1158,9 @@ def audit_verify_sample_lines() -> list[str]:
         "invoice_reference",
         "key handover carries fields outside the allowlist: invoice_reference",
         "invalid successor signature on a key handover",
+        f"guidelines.jsonl line {n}: malformed record",
+        f"guidelines.jsonl line {n}: text does not hash to body_sha256",
+        f"guidelines.jsonl line {n}: body_sha256 is not the change entry's payload_sha256",
     ]
     for error in errors_plain:
         lines.extend(failure_lines(None, error))
@@ -1194,6 +1224,15 @@ def cmd_audit_verify(args: argparse.Namespace) -> None:
             # ATTESTED, under the root that certified the bundle.
             "evidence_root_retired": result.evidence_root_retired,
         }
+        if result.guideline_records:
+            # Only for a bundle whose manifest lists guidelines.jsonl: how
+            # many of its lines there are, how many match the sealed entry
+            # they name, how many have that entry outside the bundle (not
+            # compared, not failed) and how many hold no text to hash.
+            payload["guideline_records"] = result.guideline_records
+            payload["guideline_records_matched"] = result.guideline_records_matched
+            payload["guideline_records_not_compared"] = result.guideline_records_not_compared
+            payload["guideline_records_without_text"] = result.guideline_records_without_text
         if report:
             payload["failures"] = [{"seq": seq, "error": error} for seq, error in result.failures]
         print(json.dumps(payload, indent=2))
@@ -1208,6 +1247,8 @@ def cmd_audit_verify(args: argparse.Namespace) -> None:
         print(f"  signatures checked: {result.signatures_checked}")
     if result.certificates_checked:
         print(f"  certificates:       {result.certificates_checked} checked")
+    if result.guideline_records:
+        print(_guideline_records_line(result.guideline_records_matched, result.guideline_records))
     if result.root_fingerprint_overridden:
         print(_ROOT_OVERRIDE_LINE)
     for w in result.warnings:
@@ -1222,13 +1263,14 @@ def cmd_audit_verify(args: argparse.Namespace) -> None:
                   "per-record warnings)")
     print()
     if result.ok:
-        state = result.attestation or "SELF-ATTESTED"
-        print(verified_line(state, result.signatures_skipped))
+        state = result.attestation or "SIGNED-BUNDLE-KEYS"
+        for line in _wrapped(verified_line(state, result.signatures_skipped)):
+            print(line)
         explanation = [_HELD_LINE]
         if result.signatures_skipped:
             explanation.append(_SIGNATURES_SKIPPED_LINE)
         elif state != "ATTESTED":
-            explanation.append(_SELF_ATTESTED_LINE)
+            explanation.append(_SIGNED_BUNDLE_KEYS_LINE)
         for sentence in explanation:
             for line in _wrapped(sentence):
                 print(line)
@@ -1236,7 +1278,7 @@ def cmd_audit_verify(args: argparse.Namespace) -> None:
             if result.attestation_reasons:
                 # A tampered issuing certificate beside a valid one is recorded
                 # and the bundle still reaches ATTESTED. Reasons were printed
-                # on the SELF-ATTESTED branch only, so the text path hid the
+                # on the SIGNED-BUNDLE-KEYS branch only, so the text path hid the
                 # note (it is already in --json).
                 print("Notes on the certificate chain:")
                 for reason in result.attestation_reasons:
@@ -1252,7 +1294,8 @@ def cmd_audit_verify(args: argparse.Namespace) -> None:
             print(_signing_keys_line(root))
         else:
             for reason in result.attestation_reasons:
-                print(f"  self-attested because: {reason}")
+                for line in _reason_lines(reason):
+                    print(line)
         raise SystemExit(0)
     for line in failure_lines(result.first_bad_seq, result.error or ""):
         print(line)
@@ -1746,7 +1789,7 @@ def cmd_licence_verify(args: argparse.Namespace) -> None:
     if result.attestation == "ATTESTED" and result.attestation_reasons:
         # A tampered issuing certificate in the supplied chain is recorded and
         # then never shown, because the reasons were printed on the
-        # SELF-ATTESTED branch only.
+        # SIGNED-BUNDLE-KEYS branch only.
         print("Notes on the certificate chain:")
         for reason in result.attestation_reasons:
             print(f"  - {reason}")
@@ -1794,11 +1837,12 @@ def _download(url: str, creds: ResolvedCredentials) -> bytes:
 def cmd_audit_sample(args: argparse.Namespace) -> None:
     """Pick a seeded sample of a bundle's ``decisions.csv`` (auditor journey
     plan, WP 5.3) and write it with the record of how it was chosen."""
-    from artzain.audit_sample import SampleError, sample_bundle, write_sample
+    from artzain.audit_sample import SampleError, filters_text, sample_bundle, write_sample
 
     outcomes = [o.strip() for o in args.outcome.split(",") if o.strip()] if args.outcome else None
     try:
-        sample = sample_bundle(args.bundle, size=args.size, seed=args.seed, outcomes=outcomes)
+        sample = sample_bundle(args.bundle, size=args.size, seed=args.seed, outcomes=outcomes,
+                               guideline=args.guideline, limit_result=args.limit_result)
         csv_path, json_path = write_sample(sample, args.out)
     except SampleError as exc:
         print(f"FAILED: {exc}")
@@ -1808,7 +1852,9 @@ def cmd_audit_sample(args: argparse.Namespace) -> None:
         print(json.dumps(record, indent=2))
         raise SystemExit(0)
     population = record["population"]
-    scope = f" (outcome {', '.join(population['outcomes'])})" if population["outcomes"] else ""
+    filters = record["filters"]
+    narrowed = filters_text(filters["outcomes"], filters["guideline"], filters["limit_result"])
+    scope = f" ({narrowed})" if narrowed else ""
     print(f"Sample: {record['size_selected']} of {population['sampled_from']} rows{scope}")
     drawn = " (drawn for this run: keep it with the sample)" if record["seed_drawn"] else ""
     print(f"  seed: {record['seed']}{drawn}")
@@ -2501,7 +2547,7 @@ def _add_audit_parser(sub: argparse._SubParsersAction) -> None:
             "signing keys to chain to the pinned CogNEXUS Labs Evidence Root. This\n"
             "release pins the bootstrap root (key id 415fba7e5cb6729c), to be\n"
             "retired by a hardware ceremony; an intact bundle whose keys do not\n"
-            "chain to it reports VERIFIED, SELF-ATTESTED.\n"
+            "chain to it reports VERIFIED, SIGNED (bundle keys).\n"
             "Once pinned, a root stays pinned through a re-root, so bundles\n"
             "certified under it keep attesting, named as under a retired root.\n"
             "Download a bundle from GET /api/v1/audit/export. Signature checks\n"
@@ -2541,7 +2587,11 @@ def _add_audit_parser(sub: argparse._SubParsersAction) -> None:
             "the same rows whoever runs it: each row's key is the SHA-256 of the\n"
             "seed, a newline and its leaf_id, and the N smallest keys are the\n"
             "sample. Writes <out>.csv (the rows) and <out>.json (the seed, the\n"
-            "method, the population and the selection). Verify the bundle first."
+            "method, the population, the filters and the selection). --guideline\n"
+            "and --limit-result read the guideline limit columns of an export, as\n"
+            "the filters of a sample sheet in the product do, so the same seed,\n"
+            "size and filters pick the same entries there and here. Verify the\n"
+            "bundle first."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2552,6 +2602,12 @@ def _add_audit_parser(sub: argparse._SubParsersAction) -> None:
                           help="The seed (any text on one line). Drawn and recorded when omitted.")
     p_sample.add_argument("--outcome", default=None, metavar="LIST",
                           help="Sample only rows with these outcomes, comma separated (e.g. deny,review).")
+    p_sample.add_argument("--guideline", default=None, metavar="ID",
+                          help="Sample only rows this guideline limit was checked on: its id, as the "
+                               "guideline_id column and the product show it.")
+    p_sample.add_argument("--limit-result", default=None, choices=("within", "over", "no_value"),
+                          help="Sample only rows where a limit check had this result; with --guideline, "
+                               "that guideline's own check.")
     p_sample.add_argument("--out", default="sample", metavar="PREFIX",
                           help="Write PREFIX.csv and PREFIX.json (default: sample). Never overwrites.")
     p_sample.add_argument("--json", action="store_true", help="Print the record as JSON.")
@@ -2647,7 +2703,7 @@ def _add_licence_parser(sub: argparse._SubParsersAction) -> None:
                         help="Deployment public key PEM, to check the signature.")
     p_lver.add_argument("--certificates", default=None,
                         help="Certificate chain JSON. Without it the verdict is "
-                             "capped at SELF-ATTESTED.")
+                             "capped at SIGNED (bundle keys).")
     p_lver.add_argument("--anchors", default=None,
                         help="JSON file of CogNEXUS-signed anchors to cross-check. "
                              "Requires --issuer-key.")
@@ -3006,7 +3062,7 @@ def _add_redteam_parser(sub: argparse._SubParsersAction) -> None:
             "run: nothing is sealed, billed or counted. Each step shows the outcome under\n"
             "the deployment's current settings and the outcome if every staged control\n"
             "were enforced. Owner or admin, at most six runs an hour for a team. The\n"
-            "result is self-attested: fixtures written by CogNEXUS Labs, replayed\n"
+            "result is a replay: fixtures written by CogNEXUS Labs, replayed\n"
             "against your policy on your deployment. It is not a benchmark score."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,

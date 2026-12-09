@@ -10,7 +10,7 @@ hold, for ``artzain.audit_verify`` and ``artzain.licence``:
 * that the versions do not mix inside one chain;
 * a section that carries both chains (an export that spans a re-root);
 * a ``cryptography`` with no ML-DSA: the chain is reported as not checked
-  and the verdict is ``SELF-ATTESTED``, with the reason named.
+  and the verdict is ``SIGNED-BUNDLE-KEYS``, with the reason named.
 
 ``_pq_v2`` says where the cases that need ML-DSA run.
 """
@@ -478,16 +478,16 @@ def test_a_hybrid_chain_with_one_signature_missing_caps_the_bundle(
     cert = hybrid.deployment_cert(subject.public_key_pem)
     cert["signatures"] = cert["signatures"][:1]  # the Ed25519 one, and it is valid
     r = av.verify_bundle(_bundle(tmp_path, subject, hybrid.chain(cert)))
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [NO_DEPLOYMENT]
 
 
 @needs_mldsa
-def test_a_hybrid_bundle_under_a_root_that_is_not_pinned_is_self_attested(
+def test_a_hybrid_bundle_under_a_root_that_is_not_pinned_is_signed_bundle_keys(
         tmp_path, hybrid, subject):
     d = _bundle(tmp_path, subject, hybrid.chain(hybrid.deployment_cert(subject.public_key_pem)))
     r = av.verify_bundle(d)  # the release's own pins
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [
         "root keys fingerprint mismatch for the pinned Evidence Root"]
 
@@ -503,17 +503,17 @@ def test_without_mldsa_the_golden_chain_is_not_checked(monkeypatch):
     assert _accepted(golden_chain(), GOLDEN_FINGERPRINT) == ([], NO_MLDSA, 0, [])
 
 
-def test_without_mldsa_a_hybrid_bundle_is_self_attested_and_says_why(
+def test_without_mldsa_a_hybrid_bundle_is_signed_bundle_keys_and_says_why(
         tmp_path, subject, monkeypatch):
     """The bundle is intact and its signatures were checked; only the chain
-    was not. So it is ``VERIFIED, SELF-ATTESTED`` and never a failure, and no
+    was not. So it is ``VERIFIED, SIGNED (bundle keys)`` and never a failure, and no
     certificate is counted as checked."""
     without_mldsa(monkeypatch)
     _pin_roots(monkeypatch, GOLDEN_FINGERPRINT)
     r = av.verify_bundle(_bundle(tmp_path, subject, golden_chain()))
     assert r.ok, r.error
     assert r.signatures_skipped is False and r.signatures_checked > 0
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [NO_MLDSA]
     assert r.certificates_checked == 0
 
@@ -526,7 +526,7 @@ def test_the_same_bundle_attests_with_mldsa_and_is_capped_without(
     assert av.verify_bundle(d).attestation == "ATTESTED"
     without_mldsa(monkeypatch)
     r = av.verify_bundle(d)
-    assert (r.ok, r.attestation, r.attestation_reasons) == (True, "SELF-ATTESTED", [NO_MLDSA])
+    assert (r.ok, r.attestation, r.attestation_reasons) == (True, "SIGNED-BUNDLE-KEYS", [NO_MLDSA])
 
 
 def test_without_mldsa_a_hybrid_certificate_is_not_installed(monkeypatch):
@@ -603,7 +603,7 @@ def test_a_record_only_the_broken_chain_would_cover_is_not_attested(
     section["deployment_certificates"][1]["signatures"].pop()
     (d / "certificates.json").write_text(json.dumps(section), encoding="utf-8")
     r = av.verify_bundle(d)
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [
         f"hybrid chain: {NO_DEPLOYMENT}",
         "leaf seq 3 lacks a certificate valid at signing time"]
@@ -618,7 +618,7 @@ def test_without_mldsa_the_v1_half_of_a_spanning_export_is_still_checked(
     d = _spanning_bundle(tmp_path, subject, authority_v1, hybrid)
     without_mldsa(monkeypatch)
     r = av.verify_bundle(d)
-    assert r.ok and r.attestation == "SELF-ATTESTED"
+    assert r.ok and r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [
         f"hybrid chain: {NO_MLDSA}",
         "leaf seq 3 lacks a certificate valid at signing time"]

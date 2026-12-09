@@ -387,7 +387,7 @@
           "parser": {
            "prog": "artzain audit verify",
            "usage": null,
-           "description": "Check every leaf hash and chain link, and prove each exported decision's\ninclusion under its sealed Merkle root,\nand verify Ed25519 signatures against the bundle's public keys, with\nzero network. Those keys come from the bundle, so trust in the\nproducing server drops out only at VERIFIED, ATTESTED, which needs the\nsigning keys to chain to the pinned CogNEXUS Labs Evidence Root. This\nrelease pins the bootstrap root (key id 415fba7e5cb6729c), to be\nretired by a hardware ceremony; an intact bundle whose keys do not\nchain to it reports VERIFIED, SELF-ATTESTED.\nOnce pinned, a root stays pinned through a re-root, so bundles\ncertified under it keep attesting, named as under a retired root.\nDownload a bundle from GET /api/v1/audit/export. Signature checks\nrequire 'artzain[verify]'. Under the verdict, two lines say what held\nand what the keys are tied to; each warning starts Expected: (what a\nfiltered export always shows) or Check: (act on it first).",
+           "description": "Check every leaf hash and chain link, and prove each exported decision's\ninclusion under its sealed Merkle root,\nand verify Ed25519 signatures against the bundle's public keys, with\nzero network. Those keys come from the bundle, so trust in the\nproducing server drops out only at VERIFIED, ATTESTED, which needs the\nsigning keys to chain to the pinned CogNEXUS Labs Evidence Root. This\nrelease pins the bootstrap root (key id 415fba7e5cb6729c), to be\nretired by a hardware ceremony; an intact bundle whose keys do not\nchain to it reports VERIFIED, SIGNED (bundle keys).\nOnce pinned, a root stays pinned through a re-root, so bundles\ncertified under it keep attesting, named as under a retired root.\nDownload a bundle from GET /api/v1/audit/export. Signature checks\nrequire 'artzain[verify]'. Under the verdict, two lines say what held\nand what the keys are tied to; each warning starts Expected: (what a\nfiltered export always shows) or Check: (act on it first).",
            "epilog": null,
            "formatter_class": "RawDescriptionHelpFormatter",
            "add_help": true,
@@ -506,7 +506,7 @@
           "parser": {
            "prog": "artzain audit sample",
            "usage": null,
-           "description": "Pick N rows of an evidence bundle's decisions.csv. The same seed picks\nthe same rows whoever runs it: each row's key is the SHA-256 of the\nseed, a newline and its leaf_id, and the N smallest keys are the\nsample. Writes <out>.csv (the rows) and <out>.json (the seed, the\nmethod, the population and the selection). Verify the bundle first.",
+           "description": "Pick N rows of an evidence bundle's decisions.csv. The same seed picks\nthe same rows whoever runs it: each row's key is the SHA-256 of the\nseed, a newline and its leaf_id, and the N smallest keys are the\nsample. Writes <out>.csv (the rows) and <out>.json (the seed, the\nmethod, the population, the filters and the selection). --guideline\nand --limit-result read the guideline limit columns of an export, as\nthe filters of a sample sheet in the product do, so the same seed,\nsize and filters pick the same entries there and here. Verify the\nbundle first.",
            "epilog": null,
            "formatter_class": "RawDescriptionHelpFormatter",
            "add_help": true,
@@ -523,6 +523,8 @@
              "size",
              "seed",
              "outcome",
+             "guideline",
+             "limit_result",
              "out",
              "json"
             ]
@@ -601,6 +603,40 @@
              "help": "Sample only rows with these outcomes, comma separated (e.g. deny,review).",
              "metavar": "LIST",
              "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [
+              "--guideline"
+             ],
+             "dest": "guideline",
+             "nargs": null,
+             "const": null,
+             "default": null,
+             "type": null,
+             "required": false,
+             "help": "Sample only rows this guideline limit was checked on: its id, as the guideline_id column and the product show it.",
+             "metavar": "ID",
+             "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [
+              "--limit-result"
+             ],
+             "dest": "limit_result",
+             "nargs": null,
+             "const": null,
+             "default": null,
+             "type": null,
+             "required": false,
+             "help": "Sample only rows where a limit check had this result; with --guideline, that guideline's own check.",
+             "metavar": null,
+             "choices": [
+              "within",
+              "over",
+              "no_value"
+             ]
             },
             {
              "kind": "_StoreAction",
@@ -1004,7 +1040,7 @@
           "parser": {
            "prog": "artzain redteam run",
            "usage": null,
-           "description": "Ask the engine to replay its attack-pattern fixtures against your team's\npolicy and say which steps would be held for review or denied. It is a dry\nrun: nothing is sealed, billed or counted. Each step shows the outcome under\nthe deployment's current settings and the outcome if every staged control\nwere enforced. Owner or admin, at most six runs an hour for a team. The\nresult is self-attested: fixtures written by CogNEXUS Labs, replayed\nagainst your policy on your deployment. It is not a benchmark score.",
+           "description": "Ask the engine to replay its attack-pattern fixtures against your team's\npolicy and say which steps would be held for review or denied. It is a dry\nrun: nothing is sealed, billed or counted. Each step shows the outcome under\nthe deployment's current settings and the outcome if every staged control\nwere enforced. Owner or admin, at most six runs an hour for a team. The\nresult is a replay: fixtures written by CogNEXUS Labs, replayed\nagainst your policy on your deployment. It is not a benchmark score.",
            "epilog": null,
            "formatter_class": "RawDescriptionHelpFormatter",
            "add_help": true,
@@ -1950,7 +1986,7 @@
              "default": null,
              "type": null,
              "required": false,
-             "help": "Certificate chain JSON. Without it the verdict is capped at SELF-ATTESTED.",
+             "help": "Certificate chain JSON. Without it the verdict is capped at SIGNED (bundle keys).",
              "metavar": null,
              "choices": null
             },

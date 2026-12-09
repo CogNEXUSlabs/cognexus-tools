@@ -164,7 +164,7 @@ def test_the_verdict_does_not_depend_on_cryptography(name, tmp_path, signer, mon
 def test_an_intact_tenant_export_verifies_without_cryptography(tmp_path, signer, monkeypatch):
     r = _stdlib(monkeypatch, _tenant_bundle(tmp_path, signer))
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert (r.leaves_checked, r.seals_checked, r.signatures_checked) == (8, 6, 0)
     assert r.warnings == [
         "cryptography not installed; signatures not verified "
@@ -249,7 +249,7 @@ def test_attestation_is_unchanged_without_cryptography(tmp_path, signer, monkeyp
     assert av.verify_bundle(d, root_fingerprint=a.root_fingerprint).attestation == "ATTESTED"
     r = _stdlib(monkeypatch, d, root_fingerprint=a.root_fingerprint)
     assert r.ok, r.error
-    assert r.attestation == "SELF-ATTESTED"
+    assert r.attestation == "SIGNED-BUNDLE-KEYS"
     assert r.attestation_reasons == [
         "cryptography not installed, chain not checked"]
 
@@ -262,5 +262,5 @@ def test_cli_verifies_an_intact_tenant_export_without_cryptography(
     assert code == 0, out
     assert "  signatures:         SKIPPED (install 'artzain[verify]')" in out
     assert f"  Check: {_UNVERIFIED}" in out
-    assert ("VERIFIED, SELF-ATTESTED: leaf hashes, chain links, Merkle roots "
+    assert ("VERIFIED, SIGNED (bundle keys): leaf hashes, chain links, Merkle roots "
             "intact.") in out

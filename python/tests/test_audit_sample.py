@@ -254,3 +254,221 @@ def test_the_cli_exits_1_with_the_reason_on_a_refused_input(tmp_path):
     assert code == 1
     assert "decisions.csv does not match the bundle's manifest" in out
     assert not (tmp_path / "p.csv").exists()
+
+
+# ── the guideline limit filters (auditor journey plan of December 2026, K3) ──
+#
+# An export's ``decisions.csv`` ends with seven columns for the checks the
+# ``guideline-limit`` vote sealed (plan L7): one value a check in each column,
+# in the order sealed, ``; `` between them. ``--guideline`` and
+# ``--limit-result`` read ``guideline_id`` and ``limit_result``, and mean what
+# the product's sample sheets mean by the same two filters.
+
+_LIMIT_COLUMNS = ["guideline_id", "guideline_revision", "limit_maximum", "limit_unit", "limit_found",
+                  "limit_source", "limit_result"]
+_LIMIT_HEADER = _HEADER + _LIMIT_COLUMNS
+GA = "01HZX" + "A" * 21
+GB = "01HZX" + "B" * 21
+REV = "01HZX" + "R" * 21
+
+
+def _check(guideline, result):
+    return {"guideline_id": guideline, "guideline_revision": REV, "limit_maximum": "10", "limit_unit": "%",
+            "limit_found": "" if result == "no_value" else "15" if result == "over" else "5",
+            "limit_source": "argument", "limit_result": result}
+
+
+def _limit_rows(n=24):
+    """Rows as an export writes them: A over, A within, A within beside B
+    over (one decision, two limits), B with no value read, and rows no limit
+    checked."""
+    shapes = {1: [_check(GA, "over")], 2: [_check(GA, "within")],
+              3: [_check(GA, "within"), _check(GB, "over")], 4: [_check(GB, "no_value")]}
+    rows = _rows(n)
+    for i, row in enumerate(rows, start=1):
+        checks = shapes.get(i % 6, [])
+        for column in _LIMIT_COLUMNS:
+            row[column] = "; ".join(check[column] for check in checks)
+    return rows
+
+
+def _limit_bundle(tmp: Path, rows=None, **kw) -> Path:
+    return _bundle_dir(tmp, text=_csv_text(rows if rows is not None else _limit_rows(), _LIMIT_HEADER), **kw)
+
+
+def _numbers(rows, *remainders):
+    return [r for r in rows if int(r["seq"]) % 6 in remainders]
+
+
+@pytest.mark.parametrize("filters, remainders", [
+    ({"guideline": GA}, (1, 2, 3)),
+    ({"guideline": GB}, (3, 4)),
+    ({"limit_result": "over"}, (1, 3)),
+    ({"limit_result": "within"}, (2, 3)),
+    ({"limit_result": "no_value"}, (4,)),
+    # Both name one check: the guideline's own result, never another limit's
+    # on the same decision.
+    ({"guideline": GA, "limit_result": "over"}, (1,)),
+    ({"guideline": GA, "limit_result": "within"}, (2, 3)),
+    ({"guideline": GB, "limit_result": "over"}, (3,)),
+    ({"guideline": GB, "limit_result": "no_value"}, (4,)),
+])
+def test_a_guideline_and_a_limit_result_filter_sample_only_the_rows_checked_so(tmp_path, filters, remainders):
+    sample = sample_bundle(_limit_bundle(tmp_path), size=3, seed="limits", **filters)
+
+    population = _numbers(_limit_rows(), *remainders)
+    assert _leaf_ids(sample) == _by_hand(population, "limits", 3)
+    assert sample.record["population"]["rows"] == 24
+    assert sample.record["population"]["sampled_from"] == len(population)
+
+
+def test_a_guideline_id_is_compared_in_upper_case_as_the_product_compares_it(tmp_path):
+    d = _limit_bundle(tmp_path)
+
+    typed = sample_bundle(d, size=4, seed="s", guideline=f"  {GA.lower()} ")
+    assert _leaf_ids(typed) == _leaf_ids(sample_bundle(d, size=4, seed="s", guideline=GA))
+    assert typed.record["filters"]["guideline"] == GA
+
+
+def test_the_limit_filters_narrow_the_outcome_filter_s_rows(tmp_path):
+    sample = sample_bundle(_limit_bundle(tmp_path), size=10, seed="s", outcomes=["allow"], guideline=GA)
+
+    population = [r for r in _numbers(_limit_rows(), 1, 2, 3) if r["outcome"] == "allow"]
+    assert 0 < len(population) < 12
+    assert _leaf_ids(sample) == [r["leaf_id"] for r in population]
+
+
+def test_the_record_holds_the_filters_so_the_sample_can_be_drawn_again_from_it(tmp_path):
+    d = _limit_bundle(tmp_path)
+    first = sample_bundle(d, size=2, seed="again", outcomes=["allow", "deny"], guideline=GA, limit_result="within")
+
+    record = json.loads(json.dumps(first.record))
+    assert record["filters"] == {"outcomes": ["allow", "deny"], "guideline": GA, "limit_result": "within"}
+    again = sample_bundle(d, size=record["size_requested"], seed=record["seed"],
+                          outcomes=record["filters"]["outcomes"], guideline=record["filters"]["guideline"],
+                          limit_result=record["filters"]["limit_result"])
+    assert again.record["selected"] == first.record["selected"]
+
+
+def test_a_sample_drawn_with_no_filter_records_that_none_was_used(tmp_path):
+    sample = sample_bundle(_bundle_dir(tmp_path), size=3, seed="x")
+
+    assert sample.record["filters"] == {"outcomes": None, "guideline": None, "limit_result": None}
+
+
+@pytest.mark.parametrize("filters", [{"guideline": GA}, {"limit_result": "over"},
+                                     {"guideline": GA, "limit_result": "over"}])
+def test_a_bundle_exported_before_the_limit_columns_is_refused_and_told_why(tmp_path, filters):
+    """A ``decisions.csv`` made before the columns existed holds no
+    ``guideline_id`` and no ``limit_result``: the filter cannot be read, and
+    selecting no row would read as "no decision was checked"."""
+    with pytest.raises(SampleError, match="has no guideline limit columns") as refused:
+        sample_bundle(_bundle_dir(tmp_path), size=3, seed="x", **filters)
+
+    assert "exported before" in str(refused.value) and "Export the period again" in str(refused.value)
+
+
+@pytest.mark.parametrize("missing", ["guideline_id", "limit_result"])
+def test_one_limit_column_without_the_other_is_refused(tmp_path, missing):
+    header = [c for c in _LIMIT_HEADER if c != missing]
+    d = _bundle_dir(tmp_path, manifest=False, text=_csv_text(_limit_rows(), header))
+
+    with pytest.raises(SampleError, match="has no guideline limit columns"):
+        sample_bundle(d, size=3, seed="x", guideline=GA)
+
+
+@pytest.mark.parametrize("value", ["discount-cap", "01HZX", GA + "A", "01HZX" + "I" * 21, GA[:-1] + "!"])
+def test_a_guideline_that_is_not_an_id_is_refused(tmp_path, value):
+    with pytest.raises(SampleError, match="guideline must be a guideline's id"):
+        sample_bundle(_limit_bundle(tmp_path), size=3, seed="x", guideline=value)
+
+
+@pytest.mark.parametrize("value", ["Over", "exceeded", "no value", "within,over"])
+def test_a_limit_result_that_is_not_one_of_the_three_is_refused(tmp_path, value):
+    with pytest.raises(SampleError, match="limit result is within, over or no_value"):
+        sample_bundle(_limit_bundle(tmp_path), size=3, seed="x", limit_result=value)
+
+
+def test_the_limit_results_are_the_three_a_check_seals():
+    from artzain import audit_sample
+
+    assert audit_sample.LIMIT_RESULTS == ("within", "over", "no_value")
+
+
+@pytest.mark.parametrize("filters, words", [
+    ({"guideline": "01HZX" + "C" * 21}, "guideline 01HZX" + "C" * 21),
+    ({"guideline": GA, "limit_result": "no_value"}, f"guideline {GA}, limit result no_value"),
+    ({"limit_result": "over", "outcomes": ["review"]}, "outcome review, limit result over"),
+])
+def test_filters_that_match_no_row_are_refused_as_the_product_refuses_an_empty_population(tmp_path, filters, words):
+    rows = [r for r in _limit_rows() if not (r["outcome"] == "review" and "over" in r["limit_result"])]
+    with pytest.raises(SampleError, match="no row of decisions.csv matches") as refused:
+        sample_bundle(_limit_bundle(tmp_path, rows), size=3, seed="x", **filters)
+
+    assert words in str(refused.value)
+
+
+def test_limit_cells_that_do_not_line_up_are_refused(tmp_path):
+    rows = _limit_rows()
+    rows[2]["limit_result"] = "within"  # row 3 names two guidelines and now one result
+
+    with pytest.raises(SampleError, match="row 4 names 2 guidelines in guideline_id and 1 result in limit_result"):
+        sample_bundle(_limit_bundle(tmp_path, rows), size=3, seed="x", limit_result="over")
+
+
+def test_the_selected_rows_keep_every_limit_cell_as_exported(tmp_path):
+    d = _limit_bundle(tmp_path)
+    sample = sample_bundle(d, size=24, seed="x", guideline=GB)
+    csv_path, _ = write_sample(sample, tmp_path / "out" / "sample")
+
+    written = list(csv.DictReader(io.StringIO(csv_path.read_text(encoding="utf-8"), newline="")))
+    assert written == _numbers(_limit_rows(), 3, 4)
+    assert written[0]["guideline_id"] == f"{GA}; {GB}" and written[0]["limit_result"] == "within; over"
+
+
+def test_the_cli_takes_guideline_and_limit_result_and_prints_what_it_sampled(tmp_path):
+    d = _limit_bundle(tmp_path)
+    code, out = _cli(str(d), "--size", "2", "--seed", "q4", "--guideline", GA.lower(), "--limit-result", "within",
+                     "--out", str(tmp_path / "picked"))
+
+    assert code == 0, out
+    assert f"2 of 8 rows (guideline {GA}, limit result within)" in out
+    record = json.loads((tmp_path / "picked.json").read_text(encoding="utf-8"))
+    assert record["filters"] == {"outcomes": None, "guideline": GA, "limit_result": "within"}
+    assert [r["seq"] for r in record["selected"]] == [
+        int(s) for s in (row["seq"] for row in csv.DictReader((tmp_path / "picked.csv").open(encoding="utf-8", newline="")))]
+
+
+def test_the_cli_names_the_outcome_beside_the_limit_filters(tmp_path):
+    code, out = _cli(str(_limit_bundle(tmp_path)), "--size", "50", "--seed", "q4", "--outcome", "allow,deny",
+                     "--limit-result", "over", "--out", str(tmp_path / "p"))
+
+    assert code == 0, out
+    assert "rows (outcome allow, deny, limit result over)" in out
+
+
+def test_the_cli_refuses_a_limit_filter_over_an_older_bundle_and_writes_nothing(tmp_path):
+    code, out = _cli(str(_bundle_dir(tmp_path)), "--size", "5", "--seed", "x", "--limit-result", "over",
+                     "--out", str(tmp_path / "p"))
+
+    assert code == 1
+    assert "FAILED: decisions.csv has no guideline limit columns" in out
+    assert not (tmp_path / "p.csv").exists() and not (tmp_path / "p.json").exists()
+
+
+def test_the_cli_refuses_filters_that_match_no_row_and_writes_nothing(tmp_path):
+    code, out = _cli(str(_limit_bundle(tmp_path)), "--size", "5", "--seed", "x", "--guideline", "01HZX" + "C" * 21,
+                     "--out", str(tmp_path / "p"))
+
+    assert code == 1
+    assert "FAILED: no row of decisions.csv matches" in out
+    assert not (tmp_path / "p.csv").exists() and not (tmp_path / "p.json").exists()
+
+
+def test_the_cli_refuses_a_limit_result_it_does_not_know(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["audit", "sample", str(_limit_bundle(tmp_path)), "--size", "5", "--limit-result", "exceeded"])
+
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert "--limit-result" in err and "invalid choice" in err and "no_value" in err

@@ -914,7 +914,7 @@ def _certified_under_a_retired_root(tmp: Path) -> _Case:
 
 @_scenario
 def _certified_under_a_root_no_longer_pinned(tmp: Path) -> _Case:
-    """The earlier pin was dropped: the bundle is orphaned at SELF-ATTESTED."""
+    """The earlier pin was dropped: the bundle is orphaned at SIGNED-BUNDLE-KEYS."""
     s, a, newer = _Signer(), _CertAuthority(), _CertAuthority()
     return _case(_certified(tmp, s, a), pinned=newer.root_fingerprint,
                  authority=a, second=newer, signer=s)
@@ -1246,7 +1246,7 @@ def test_the_scenarios_reach_every_verdict():
     both attestation levels, and the stdlib-only path are all in it."""
     golden = _golden().values()
     verdicts = {(o["result"]["ok"], o["result"]["attestation"]) for o in golden}
-    assert verdicts == {(False, None), (True, "SELF-ATTESTED"), (True, "ATTESTED")}
+    assert verdicts == {(False, None), (True, "SIGNED-BUNDLE-KEYS"), (True, "ATTESTED")}
     assert any(o["result"]["signatures_skipped"] for o in golden)
     assert {o["exit"] for o in golden} == {0, 1}
 

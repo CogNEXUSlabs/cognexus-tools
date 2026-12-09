@@ -6,7 +6,7 @@ Three things, in the order you will meet them:
 
 1. **Local guards — free, offline, pure Python.** System-prompt grading against the OWASP LLM Top 10, runtime injection screening, a destructive-action guard for model output, PII detection, tool-call contracts and a cooperative kill switch. No server, no network, no mandatory dependencies, Apache-2.0. The six guard modules — prompt defence, injection screening, destructive-action guard, policy enforcement, PII detection, tool-call contracts — are byte-identical to the engine's `application/security/` copies and CI enforces it (`scripts/check_security_sync.py`); the kill switch is the SDK's own cooperative implementation.
 2. **`artzain.decide()` — one governed decision.** Ask an ArtzAIn engine whether an action may proceed and get `allow`, `deny` or `review` back; by the time you have the answer it is already sealed into a hash-chained, Ed25519-signed audit log. With no API key set, `decide()` runs the same guards locally instead (`offline: true` in the result, no seal).
-3. **The offline verifier and the licence CLI.** `artzain audit verify <bundle>` recomputes every leaf hash, chain link, Merkle root and signature of an exported evidence bundle with zero network — and, once the Evidence Root is pinned, zero trust in the producing server; today every verdict is `SELF-ATTESTED` (below). `artzain licence request|install|attest|anchor-request|anchor|anchors|verify` is the file-based licence flow for private, sovereign and air-gapped installs — certificates, trial extensions, anchors and usage attestations travel as files, and nothing phones home. `licence install` (and `artzain local activate`) takes a certificate or a trial extension file from CogNEXUS Labs: an extension moves the trial's end date without ending the trial, and `artzain local status` shows the new date.
+3. **The offline verifier and the licence CLI.** `artzain audit verify <bundle>` recomputes every leaf hash, chain link, Merkle root and signature of an exported evidence bundle with zero network. A bundle from a deployment that holds a certificate under the pinned CogNEXUS Labs Evidence Root verifies as `ATTESTED`, and only then does trust in the producing server drop out; any other intact bundle verifies as `SIGNED (bundle keys)` (below). `artzain licence request|install|attest|anchor-request|anchor|anchors|verify` is the file-based licence flow for private, sovereign and air-gapped installs — certificates, trial extensions, anchors and usage attestations travel as files, and nothing phones home. `licence install` (and `artzain local activate`) takes a certificate or a trial extension file from CogNEXUS Labs: an extension moves the trial's end date without ending the trial, and `artzain local status` shows the new date.
 
 ```
 pip install artzain              # guards, decide(), the CLI
@@ -39,7 +39,7 @@ artzain audit export --profile eu-ai-act    # evidence bundle (ZIP), optionally 
 artzain audit verify eu-evidence.zip        # offline; exit 1 on any integrity failure
 ```
 
-**The three verdicts.** `FAILED` — a check the bundle must pass did not. `VERIFIED, SELF-ATTESTED` — intact and internally consistent, but nothing ties its signing key to CogNEXUS. `VERIFIED, ATTESTED` — additionally, the signing key chains to the pinned CogNEXUS Evidence Root. This release pins a bootstrap root, to be retired by a hardware ceremony (target date 15 February 2027; generated in software on an offline machine), with fingerprint `415fba7e5cb6729c65d72cfc1c398e1c533db3ec2de161aabe07b607765ba102`. A bundle from a deployment that holds no certificate under it verifies `SELF-ATTESTED`, and the verifier says why. Without `cryptography` installed, hashes and structure still verify, signatures report as unchecked, and the verdict is capped at `SELF-ATTESTED`.
+**The three verdicts.** `FAILED` — a check the bundle must pass did not. `VERIFIED, SIGNED (bundle keys)` — intact, with every signature checked against the keys the bundle carries, but nothing ties those keys to CogNEXUS Labs (`--json` gives the `attestation` value `SIGNED-BUNDLE-KEYS`). `VERIFIED, ATTESTED` — additionally, the signing key chains to the pinned CogNEXUS Evidence Root. This release pins a bootstrap root, to be retired by a hardware ceremony (early 2027; generated in software on an offline machine), with fingerprint `415fba7e5cb6729c65d72cfc1c398e1c533db3ec2de161aabe07b607765ba102`. A bundle from a deployment that holds no certificate under it verifies `SIGNED (bundle keys)`, and the verifier says why. Without `cryptography` installed, hashes and structure still verify, signatures report as unchecked, and the verdict is capped at `SIGNED (bundle keys)`.
 
 Putting `decide()` into an agent's tool loop? The **Gating tool calls** section
 below covers it. The rest of this README is the guard library.
@@ -61,8 +61,10 @@ decisions per month, a soft cap that never blocks a decision).
   Tokens-to-Outcomes view.
 - Export an evidence bundle with `artzain audit export --profile eu-ai-act`
   and check it with `artzain audit verify` on a machine that never talks to
-  the server. Today every bundle verifies as self-attested, and the verifier
-  says so.
+  the server. From artzain 0.6.70 a bundle whose deployment holds a
+  certificate under the CogNEXUS Labs Evidence Root verifies as ATTESTED. A
+  bundle without one still verifies as intact, with every signature checked
+  against the keys it carries, and the verifier says so.
 - Need a longer retention window, more volume, or the compliance bundles?
   Paid plans start at Build. See
   [pricing](https://cognexuslabs.ai/pricing?utm_source=pypi&utm_medium=readme).
