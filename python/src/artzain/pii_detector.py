@@ -11,8 +11,10 @@ Detectors
                    (``AAA-GG-SSSS``, ``AAA GG SSSS`` or ``AAA.GG.SSSS``, with
                    invalid area/group/serial ranges rejected).
 ``credit_card``    13–19 digit card numbers (separators allowed), validated
-                   with the Luhn checksum and a same-digit-run rejection.
-                   A Go pseudo-version's 14-digit timestamp is not one.
+                   with the Luhn checksum, a published issuer prefix and a
+                   same-digit-run rejection. A digit run inside an http(s)
+                   URL is not one, and neither is a Go pseudo-version's
+                   14-digit timestamp.
 ``iban``           International Bank Account Numbers, validated with the
                    ISO 13616 mod-97 checksum (kills virtually all false hits).
 ``email_bulk``     A *bulk* set of distinct email addresses in one text
@@ -88,12 +90,20 @@ BULK_PHONE_THRESHOLD = 5
 _SSN_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3})[ .-](\d{2})[ .-](\d{4})(?![A-Za-z0-9])")
 
 # ── Credit card candidates ── 13–19 digits allowing single space/hyphen
-# separators; each candidate is confirmed with Luhn before it counts.
+# separators. A candidate counts only when it passes Luhn, begins with a
+# published issuer prefix, and is not a run of one digit. A candidate whose
+# whole span sits inside an http(s) URL is an id in the path, query or
+# fragment, not a PAN, and is ignored before those checks.
 _CARD_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
 
+# An http(s) URL, up to the next whitespace or a character that ends a URL in
+# prose. The search is one linear pass. Case does not matter for the scheme.
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
 # A Go module pseudo-version's timestamp is 14 digits, yyyymmddhhmmss, and
-# about one in ten passes Luhn. This rule has no issuer prefix, so the
-# timestamp was read as a card. The forms (golang.org/x/mod/module) are
+# about one in ten passes Luhn. Some of those also begin with an issuer
+# prefix, so the timestamp can still look like a card. The forms
+# (golang.org/x/mod/module) are
 # ``vX.0.0-<14 digits>-<12 hex>``, ``vX.Y.(Z+1)-0.<14 digits>-<12 hex>`` and
 # ``vX.Y.Z-pre.0.<14 digits>-<12 hex>``, the last two also with
 # ``+incompatible``. On the first, the hyphen before the timestamp is a
@@ -275,29 +285,89 @@ def _go_pseudoversion_spans(text: str) -> "tuple[tuple[int, int], ...]":
     return tuple((m.start(), m.end()) for m in _GO_PSEUDOVERSION_RE.finditer(text))
 
 
-def _inside_go_pseudoversion(
+def _covered_by(
     spans: "tuple[tuple[int, int], ...]", start: int, end: int,
 ) -> bool:
     return any(span_start <= start and end <= span_end for span_start, span_end in spans)
 
 
+def _url_spans(text: str) -> "tuple[tuple[int, int], ...]":
+    """Spans of http(s) URLs in *text*. Empty when *text* has no ``://``."""
+    if "://" not in text:
+        return ()
+    return tuple((m.start(), m.end()) for m in _URL_RE.finditer(text))
+
+
+def _issuer_ok(digits: str) -> bool:
+    """True when *digits* (ASCII) begins with a published major-scheme IIN.
+
+    Visa (4), Mastercard (51–55 and 2221–2720), American Express (34, 37),
+    Discover (6011, 644–649, 65, and 622126–622925), Diners Club (300–305,
+    3095, 36, 38, 39), JCB (3528–3589) and UnionPay (62). A leading 0 is not
+    an IIN. Local debit ranges that share these digits are covered with them.
+    """
+    if len(digits) < 13:
+        return False
+    two = int(digits[:2])
+    three = int(digits[:3])
+    four = int(digits[:4])
+    six = int(digits[:6])
+    if digits[0] == "4":
+        return True
+    if two in (34, 37):
+        return True
+    if 51 <= two <= 55:
+        return True
+    if 2221 <= four <= 2720:
+        return True
+    if 300 <= three <= 305 or four == 3095 or two in (36, 38, 39):
+        return True
+    if four == 6011 or two == 65 or 644 <= three <= 649 or 622126 <= six <= 622925:
+        return True
+    if 3528 <= four <= 3589:
+        return True
+    return two == 62
+
+
+def _digit_groups(raw: str) -> "list[str]":
+    """Contiguous digit runs in *raw*, each rewritten as ASCII digits."""
+    return [
+        "".join(str(int(ch)) for ch in group)
+        for group in re.findall(r"\d+", raw)
+    ]
+
+
 def _is_pan(raw: str) -> bool:
-    """True when *raw* is a Luhn-valid card candidate, not a filler run.
+    """True when *raw* is a Luhn-valid card with an issuer prefix, not filler.
 
     Digits are compared by value, as :func:`luhn_ok` reads them, whatever the
-    script. A long run of one repeated digit passes Luhn but is filler.
+    script. A long run of one repeated digit passes Luhn but is filler. A
+    hyphen or space can glue a single leading 0 onto the number (the
+    ``vX.0.0-<digits>`` form); prepending 0 does not change a Luhn sum and 0
+    is not an issuer prefix, so the run after that 0 is tested too.
     """
-    digits = re.sub(r"[ -]", "", raw)
-    if len({int(ch) for ch in digits}) <= 1:
+    groups = _digit_groups(raw)
+    if not groups:
         return False
-    return luhn_ok(digits)
+    candidates = ["".join(groups)]
+    if len(groups) > 1 and groups[0] == "0":
+        candidates.append("".join(groups[1:]))
+    for digits in candidates:
+        if len({int(ch) for ch in digits}) <= 1:
+            continue
+        if _issuer_ok(digits) and luhn_ok(digits):
+            return True
+    return False
 
 
 def _count_cards(text: str) -> int:
-    spans = _go_pseudoversion_spans(text)
+    pseudo = _go_pseudoversion_spans(text)
+    urls = _url_spans(text)
     count = 0
     for m in _CARD_CANDIDATE_RE.finditer(text):
-        if _inside_go_pseudoversion(spans, m.start(), m.end()):
+        if _covered_by(urls, m.start(), m.end()):
+            continue
+        if _covered_by(pseudo, m.start(), m.end()):
             continue
         if _is_pan(m.group(0)):
             count += 1
@@ -413,7 +483,7 @@ def redact_text(text: str) -> "tuple[str, Dict[str, int]]":
         return m.group(0)
 
     def _sub_card(m: "re.Match[str]") -> str:
-        if _inside_go_pseudoversion(spans, m.start(), m.end()):
+        if _covered_by(urls, m.start(), m.end()) or _covered_by(spans, m.start(), m.end()):
             return m.group(0)
         if _is_pan(m.group(0)):
             counts["credit_card"] = counts.get("credit_card", 0) + 1
@@ -434,6 +504,7 @@ def redact_text(text: str) -> "tuple[str, Dict[str, int]]":
 
     out = _SSN_RE.sub(_sub_ssn, text)
     spans = _go_pseudoversion_spans(out)
+    urls = _url_spans(out)
     out = _CARD_CANDIDATE_RE.sub(_sub_card, out)
     out = _IBAN_CANDIDATE_RE.sub(_sub_iban, out)
     out = _NINO_RE.sub(_sub_nino, out)

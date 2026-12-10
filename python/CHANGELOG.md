@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.76
+
+### Changed
+
+- **`artzain registry list` and `artzain registry export` accept `--source bedrock`.**
+  The choice is the Amazon Bedrock Agents inventory (Bedrock Agents and
+  AgentCore runtimes in one region).
+
+### Fixed
+
+- **A digit run inside a URL is not a card number.** A 17–19 digit id in an
+  `http` or `https` URL (an X or Twitter status id, a LinkedIn activity,
+  ugcPost or share URN, or any other path, query or fragment) was a card
+  whenever it passed Luhn. `scan_text` and `redact_text` skip a candidate
+  whose whole span sits inside such a URL. A candidate also has to be 13–19
+  digits, pass Luhn and begin with a published issuer prefix (Visa,
+  Mastercard, American Express, Discover, Diners Club, JCB or UnionPay). A
+  real card in plain text still counts, with or without spaces or dashes,
+  including one written beside a URL. The `credit_card` count and its high
+  severity are unchanged.
+
 ## 0.6.75
 
 ### Fixed

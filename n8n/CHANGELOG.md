@@ -2,6 +2,12 @@
 
 All notable changes to `@cognexuslabs/n8n-nodes-artzain`.
 
+## 0.1.11
+
+### Changed
+
+- Docs: the README names the Agent registry, which is the panel a sanctioned row from the n8n workflows discovery source lives on. The nodes' code is unchanged.
+
 ## 0.1.10
 
 ### Changed

@@ -2786,7 +2786,7 @@ def _add_registry_parser(sub: argparse._SubParsersAction) -> None:
     rl = registry_sub.add_parser("list", help="List catalog entries.")
     rl.add_argument("--q", help="Search name / external id / framework.")
     rl.add_argument("--source", choices=["engine", "mcp", "kubernetes", "cicd", "microsoft",
-                                         "openai", "code_scan", "langgraph", "anthropic", "foundry", "agentforce", "n8n", "openclaw", "google", "a2a", "grokbot", "openshell", "dots", "muse"],
+                                         "openai", "code_scan", "langgraph", "anthropic", "foundry", "agentforce", "n8n", "openclaw", "google", "a2a", "grokbot", "openshell", "dots", "muse", "bedrock"],
                     help="Filter by origin.")
     rl.add_argument("--lifecycle", choices=["discovered", "sanctioned", "deprecated", "retired"],
                     help="Filter by lifecycle state.")
@@ -2797,7 +2797,7 @@ def _add_registry_parser(sub: argparse._SubParsersAction) -> None:
     re_ = registry_sub.add_parser("export", help="Download the catalog as CSV.")
     re_.add_argument("--q", help="Search filter applied to the export.")
     re_.add_argument("--source", choices=["engine", "mcp", "kubernetes", "cicd", "microsoft",
-                                          "openai", "code_scan", "langgraph", "anthropic", "foundry", "agentforce", "n8n", "openclaw", "google", "a2a", "grokbot", "openshell", "dots", "muse"])
+                                          "openai", "code_scan", "langgraph", "anthropic", "foundry", "agentforce", "n8n", "openclaw", "google", "a2a", "grokbot", "openshell", "dots", "muse", "bedrock"])
     re_.add_argument("--lifecycle", choices=["discovered", "sanctioned", "deprecated", "retired"])
     re_.add_argument("--out", help="Output CSV path (default: ./agent-catalog-<date>.csv).")
     re_.set_defaults(func=cmd_registry_export)
