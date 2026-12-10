@@ -48,8 +48,9 @@ decision).
 - Export and check receipts offline with the Python CLI
   (`pip install 'artzain[verify]'`, then `artzain audit verify`). From
   artzain 0.6.70 a bundle whose deployment holds a certificate under the
-  CogNEXUS Labs Evidence Root verifies as attested; one without a certificate
-  verifies as self-attested.
+  CogNEXUS Labs Evidence Root verifies as ATTESTED. A bundle without one
+  still verifies as intact, with every signature checked against the keys
+  it carries, and the verifier says so.
 - Need a longer retention window, more volume, or the compliance bundles?
   Paid plans start at Build. See
   [pricing](https://cognexuslabs.ai/pricing?utm_source=npm&utm_medium=readme).

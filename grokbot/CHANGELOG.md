@@ -8,6 +8,17 @@ From 0.1.10, a section starts with `Upgrade:` (`none`, `recommended` or
 be), then `### Added`, `### Fixed` and `### Changed`. One bullet says
 whether the command, the library or the skill text changed.
 
+## 0.1.16
+
+Upgrade: none
+Needs: artzain 0.6.75 or later for the SIGNED (bundle keys) verdict; no engine change. The skill text is unchanged apart from its two version lines; a saved skill can be compared again with `grokbot-artzain skill --check <path>`.
+
+### Changed
+
+- **`grokbot-artzain evidence` names the verdict the verifier prints now.** artzain 0.6.75 prints `VERIFIED, SIGNED (bundle keys)` for an intact bundle whose deployment holds no certificate under the Evidence Root, and no longer the label earlier releases printed there. The command's last line now reads: with artzain 0.6.70 or later, receipts verify as ATTESTED when the deployment holds a certificate under the Evidence Root; when it does not, artzain 0.6.75 or later prints SIGNED (bundle keys). The command still checks no receipt itself.
+- **Docs:** the README's paragraph on `evidence` gives the same sentence, and a test holds it to what the command prints.
+- **The command, the library, and the skill text:** the command's text changed; the library did not; the skill text changed only in its two version lines.
+
 ## 0.1.15
 
 Upgrade: none
