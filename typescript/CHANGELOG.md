@@ -4,6 +4,17 @@ All notable changes to `@cognexuslabs/artzain`. Headings are the bare
 version (`## 0.1.5`): the mirror's `publish-npm.yml` cuts the GitHub release
 notes for tag `sdk-ts-v<version>` from the matching section.
 
+## 0.1.16
+
+### Changed
+
+- **Docs:** the README names the verdicts `artzain audit verify` prints.
+  artzain 0.6.75 no longer prints the label earlier releases gave a bundle
+  whose deployment holds no certificate under the CogNEXUS Labs Evidence
+  Root. The README now says such a bundle still verifies as intact, with
+  every signature checked against the keys it carries, and a test holds
+  the page to that. No code changed.
+
 ## 0.1.15
 
 ### Added

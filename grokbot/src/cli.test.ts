@@ -1273,7 +1273,8 @@ describe("grokbot-artzain evidence", () => {
     expect(verifyAt).toBeGreaterThan(exportAt);
     expect(run.stdout).toContain(
       "With artzain 0.6.70 or later, receipts verify as ATTESTED when the deployment " +
-        "holds a certificate under the Evidence Root, and as SIGNED (bundle keys) when it does not.",
+        "holds a certificate under the Evidence Root. When it does not, artzain 0.6.75 " +
+        "or later prints SIGNED (bundle keys).",
     );
     expect(run.stdout).not.toContain("until the Evidence Root is published");
     expect(run.stdout).not.toContain("VERIFIED");
@@ -1281,6 +1282,27 @@ describe("grokbot-artzain evidence", () => {
     expect(run.stdout).not.toContain(key);
     expect(run.stderr).not.toContain(key);
     expect(seen).toEqual([`GET /api/v1/audit/decisions?decision=${REVIEW}`]);
+  }, 45_000);
+
+  it("prints the sentence on the verdicts that the README gives", async () => {
+    const { base } = await origin(
+      ALLOW,
+      json(200, {
+        decisions: [{ decision_id: REVIEW, leaf_id: "01LEAF00000000000000000000", outcome: "allow" }],
+        next_cursor: null,
+        count: 1,
+      }),
+    );
+    const run = await cli("evidence", REVIEW, "--api-key", key, "--base-url", base);
+    expect(run.status, run.stderr).toBe(0);
+    const sentence = run.stdout.split(/\r?\n/).find((line) => line.startsWith("With artzain "));
+    expect(sentence, run.stdout).toBeDefined();
+    // 0.6.70 to 0.6.74 print another label for a bundle with no certificate,
+    // so the sentence names the release that prints this one.
+    expect(sentence).toContain("artzain 0.6.75 or later prints SIGNED (bundle keys)");
+    const readme = readFileSync(join(here, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+    expect(readme).toContain(sentence as string);
+    expect(readme.toLowerCase()).not.toContain("self-attested");
   }, 45_000);
 
   it("prints neither command when the decision is not sealed", async () => {

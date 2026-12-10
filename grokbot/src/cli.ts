@@ -1074,12 +1074,15 @@ async function main(argv: string[]): Promise<number> {
       }
       // The verifier, not this command, reports the anchoring state:
       // ATTESTED from artzain 0.6.70 when the deployment holds a certificate
-      // under the Evidence Root, SIGNED (bundle keys) when it does not.
+      // under the Evidence Root. When it does not, the verifier prints
+      // SIGNED (bundle keys) from 0.6.75, and another label before that, so
+      // the line names the release. The README gives the same sentence.
       print("artzain audit export");
       print("artzain audit verify");
       print(
         "With artzain 0.6.70 or later, receipts verify as ATTESTED when the deployment " +
-          "holds a certificate under the Evidence Root, and as SIGNED (bundle keys) when it does not.",
+          "holds a certificate under the Evidence Root. When it does not, artzain 0.6.75 " +
+          "or later prints SIGNED (bundle keys).",
       );
       return 0;
     } catch (err) {
