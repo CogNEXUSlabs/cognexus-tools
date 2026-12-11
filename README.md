@@ -500,8 +500,10 @@ release whose sidecar passed conformance against that OpenShell release.
 <!-- openshell-compat:begin -->
 | artzain | OpenShell | Verified |
 |---|---|---|
+| 0.6.76 | 0.1.12 | 2026-12-11 |
 | 0.6.75 | 0.1.12 | 2026-12-09 |
 | 0.6.74 | 0.1.12 | 2026-12-09 |
+| 0.6.76 | 0.1.11 | 2026-12-11 |
 | 0.6.75 | 0.1.11 | 2026-12-09 |
 | 0.6.74 | 0.1.11 | 2026-12-09 |
 | 0.6.73 | 0.1.11 | 2026-12-06 |

@@ -32,34 +32,34 @@ ArtzAIn deployment for a sealed decision before any host tool runs:
 
 ## Set up
 
-This listing version pins plugin **0.2.12**. The plugin has no runtime
+This listing version pins plugin **0.2.13**. The plugin has no runtime
 dependencies, so that one package is everything you install.
 
 1. Verify that exact version before you install it:
 
    ```
    mkdir artzain-verify && cd artzain-verify && npm init -y
-   npm install --ignore-scripts @cognexuslabs/openclaw-artzain@0.2.12
+   npm install --ignore-scripts @cognexuslabs/openclaw-artzain@0.2.13
    npm audit signatures
    ```
 
    Expect `1 package has a verified registry signature` and
    `1 package has a verified attestation`, and stop if either is missing.
-   The attestation ties the tarball to the `openclaw-v0.2.12` release
+   The attestation ties the tarball to the `openclaw-v0.2.13` release
    workflow on CogNEXUSlabs/cognexus-tools. The tarball's integrity is:
 
    ```
-   sha512-2WSBzqrZOqYekBfN80HxK9lraZBLttyols3gp/x019R98FN31dM/XmhfruvKVJvMbUa3Cl34t+06E65ahKMIxQ==
+   sha512-6lBvSOYNoBbmtYYhIIOQVKGOQCbkmx7/5d2F6cRvGGNJkEhBEOS0RGk5p4lr7fmgX7ZDXbuK2VxPFkAXqoQvhQ==
    ```
 
-   `npm view @cognexuslabs/openclaw-artzain@0.2.12 dist.integrity` prints the
+   `npm view @cognexuslabs/openclaw-artzain@0.2.13 dist.integrity` prints the
    registry's copy, and the `package-lock.json` the install above wrote
    records the same value.
 
 2. Install that version, pinned:
 
    ```
-   openclaw plugins install @cognexuslabs/openclaw-artzain@0.2.12
+   openclaw plugins install @cognexuslabs/openclaw-artzain@0.2.13
    ```
 
 3. Give the Gateway a Decision API key — `COGNEXUS_API_KEY`, or plugin
