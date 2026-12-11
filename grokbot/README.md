@@ -294,7 +294,7 @@ asks: ask me first." That sentence was not tried.
 
 The rule raises the odds. It is not enforcement: Grok Bot has no hook that
 runs before a tool, so nothing stops a Bot that skips the rule as well. The
-Agent Catalog flags a Bot that sends no decisions. It does not show one
+Agent registry flags a Bot that sends no decisions. It does not show one
 action that went around the gate on a Bot that sends others: step 6 and the
 Audit log are the check for that.
 
@@ -439,7 +439,7 @@ A decide with no agent id uses `grokbot-agent` and says so on stderr. `GROKBOT_R
 
 ### The agent id is the announced one
 
-The hosted service denies an agent id its account has not declared, and a Bot is declared under the name `announce` sent: the row in the Agent Catalog ends with `#agent:<that name>`. A decide has to carry exactly that name. A Bot chooses what it passes as `--agent-did`, and one that passes its display name with its title (`Mira · Research lead` for the profile `Mira`) or the product's name (`Grok Bot`) is denied with `agent '<that name>' not in registry`, whatever the action is.
+The hosted service denies an agent id its account has not declared, and a Bot is declared under the name `announce` sent: the row in the Agent registry ends with `#agent:<that name>`. A decide has to carry exactly that name. A Bot chooses what it passes as `--agent-did`, and one that passes its display name with its title (`Mira · Research lead` for the profile `Mira`) or the product's name (`Grok Bot`) is denied with `agent '<that name>' not in registry`, whatever the action is.
 
 From 0.1.12, `decide` compares the agent id it is given (the flag, the environment or the profile) with the ids this host announced: the profile folders under the host's sand-data directory, and the names `announce` recorded in `state.json` for the same base URL and key.
 
@@ -609,7 +609,7 @@ Each can be an environment variable or, where one is listed, an option.
 |---|---|---|
 | `COGNEXUS_API_KEY` | `--api-key` | Decision API key. Prefer the variable: an option shows in the process list and the shell history. |
 | `COGNEXUS_API_BASE_URL` | `--base-url` | Your ArtzAIn deployment. Default `https://app.cognexuslabs.ai`. |
-| `GROKBOT_AGENT_ID` | `--agent-did` | The name decisions are recorded under, and the Bot's name in the Agent Catalog. Default `grokbot-agent`. Give each Bot its own, and keep it stable. It must be the name `announce` sent: see [The agent id is the announced one](#the-agent-id-is-the-announced-one). |
+| `GROKBOT_AGENT_ID` | `--agent-did` | The name decisions are recorded under, and the Bot's name in the Agent registry. Default `grokbot-agent`. Give each Bot its own, and keep it stable. It must be the name `announce` sent: see [The agent id is the announced one](#the-agent-id-is-the-announced-one). |
 | `COGNEXUS_AGENT_DID` | `--agent-did` | The same name when `GROKBOT_AGENT_ID` is unset. `--agent-did` and `GROKBOT_AGENT_ID` win over it. |
 | `GROKBOT_INSTANCE` | `--instance` | A stable name for this host, with no `#` in it. Announce needs it. |
 | `GROKBOT_ANNOUNCE=true` | `--announce` | Announce beside each `decide`. |
@@ -632,7 +632,7 @@ minimum engine it needs.
 only name set, the command warns on stderr and has no key. That warning
 stays for this release.
 
-## Announce: list the Bot in the Agent Catalog
+## Announce: list the Bot in the Agent registry
 
 The Agent Wrangler can list Bots by reading a Grok Bot host's gateway, but
 only a host it can reach. A Bot on a laptop, or on a computer Grok Bot runs
@@ -682,7 +682,7 @@ first burst is used up. Past that the log line reads `enroll refused: HTTP
 429`, and the decision is unaffected.
 
 `grokbot-artzain enroll` does the same on its own and prints the reply. With
-a one-time token from **Govern** in the Agent Catalog, it prints an envelope
+a one-time token from **Govern** in the Agent registry, it prints an envelope
 key (`cnxe_…`) once, on stdout:
 
 ```bash
@@ -783,7 +783,7 @@ placeholder so the settings are not forgotten.
   that hook: it only sees calls made to `artzain_decide`. The files under
   `plugin/` are not a manifest the app is known to load.
 - Not a card in the ArtzAIn Connectors panel. The Grok Bot source is under
-  Agent Catalog → Discovery sources.
+  Agent registry → Discovery sources.
 - Not the envelope. See Enroll above.
 
 ## From source

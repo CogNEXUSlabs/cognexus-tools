@@ -107,7 +107,7 @@ const USAGE = `usage: grokbot-artzain <command> [options]
   mcp        answer MCP calls on stdin; it does not run the tool
                --http                   listen for HTTP instead of stdin
                --port <n>               with --http, on 127.0.0.1
-  announce   list this Bot in the Agent Catalog (needs --instance or GROKBOT_INSTANCE)
+  announce   list this Bot in the Agent registry (needs --instance or GROKBOT_INSTANCE)
                --all-profiles           every profile on this host
                --force                  announce again within 24 hours
   enroll     print the adapter this Bot should use; a way to check the key and URL

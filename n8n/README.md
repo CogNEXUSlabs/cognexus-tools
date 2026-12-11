@@ -16,7 +16,7 @@ account has declared, or the item lands on **Deny** with
 **Bind to agent id** set to that id (dashboard, **API keys**). A bound key
 decides under that one id, so workflows that send different ids each need a
 credential of their own, or a sanctioned row from the n8n workflows
-discovery source in the Agent Catalog.
+discovery source in the Agent registry.
 
 ## Request ID (Decision node)
 

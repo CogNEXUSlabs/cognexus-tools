@@ -8,6 +8,16 @@ From 0.1.10, a section starts with `Upgrade:` (`none`, `recommended` or
 be), then `### Added`, `### Fixed` and `### Changed`. One bullet says
 whether the command, the library or the skill text changed.
 
+## 0.1.17
+
+Upgrade: recommended
+Needs: no engine change. Save the skill text again, because it changed (`grokbot-artzain upgrade --skill <path> --yes`, or compare with `grokbot-artzain skill --check <path>`).
+
+### Changed
+
+- **The skill, the README, and `announce` say Agent registry.** That is the name of the panel. The standing rule, the listing section, the sentence that names the Bot's agent id, and the command's help used to say Agent Catalog.
+- **The command, the library, and the skill text:** the command's help changed; the library did not; the skill text changed.
+
 ## 0.1.16
 
 Upgrade: none

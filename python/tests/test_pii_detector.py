@@ -117,6 +117,62 @@ class GoPseudoVersionTests(unittest.TestCase):
         self.assertIn("[REDACTED-CARD]", redacted)
 
 
+class SocialPostUrlTests(unittest.TestCase):
+    """A digit run inside an http(s) URL is not a card number.
+
+    The same rule the Decision API's privacy vote uses. A real card, with or
+    without separators and beside a URL, still counts. A bare id that fails
+    Luhn, or that passes Luhn without an issuer prefix, does not.
+    """
+
+    def test_social_urls_are_not_cards_and_a_real_card_still_is(self):
+        status = "2130556031143190618"
+        activity = "7536698352776957952"
+        visa_id = "4130556031143190613"
+        for sample in (
+            f"https://x.com/BillGates/status/{status}",
+            f"https://x.com/quantumskipper/status/{status}",
+            f"https://twitter.com/BillGates/status/{status}",
+            "https://www.linkedin.com/posts/talastron_aigovernance-azure-"
+            f"sovereignai-activity-{activity}-3ILR",
+            f"https://www.linkedin.com/feed/update/urn:li:activity:{activity}/",
+            f"https://www.linkedin.com/feed/update/urn:li:ugcPost:{activity}/",
+            f"https://www.linkedin.com/feed/update/urn:li:share:{activity}/",
+            f"https://x.com/BillGates/status/{visa_id}",
+            f"https://lnkd.in/{visa_id}",
+            "https://example.com/checkout?card=4111111111111111",
+            status,
+            activity,
+            "2130556031143190615",
+            "7536698352776957951",
+        ):
+            with self.subTest(sample=sample):
+                self.assertNotIn("credit_card", scan_text(sample))
+                out, counts = redact_text(sample)
+                self.assertNotIn("credit_card", counts)
+                self.assertEqual(out, sample)
+
+        for sample in (
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "5555555555554444",
+            "378282246310005",
+        ):
+            with self.subTest(sample=sample):
+                self.assertEqual(scan_text(sample).get("credit_card"), 1)
+
+        beside = (
+            f"See https://x.com/BillGates/status/{visa_id} "
+            "and charge 4111 1111 1111 1111 today."
+        )
+        self.assertEqual(scan_text(beside).get("credit_card"), 1)
+        redacted, found = redact_text(beside)
+        self.assertEqual(found.get("credit_card"), 1)
+        self.assertIn(visa_id, redacted)
+        self.assertIn("[REDACTED-CARD]", redacted)
+        self.assertNotIn("4111", redacted)
+
+
 class ToolCallMemberTests(unittest.TestCase):
     """The SDK copy of the tool-call member reading counts labelled arguments."""
 

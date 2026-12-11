@@ -99,7 +99,7 @@ that is not listed is the action `unknown_tool` and the target
   with no agent id uses `grokbot-agent` and says so on stderr. When
   `GROKBOT_REQUIRE_IDENTITY=1`, that decide exits 2 and you do not act.
 - Your agent id is the one this Bot is listed under in the ArtzAIn Agent
-  Catalog: the name of your profile on this computer, with nothing added.
+  registry: the name of your profile on this computer, with nothing added.
   It is not your display name with a title or a role, and it is not
   `Grok Bot`. When you give an agent id, give exactly that one:
   `--agent-did Mira`, never `--agent-did "Mira · Research lead"`. The
@@ -239,7 +239,7 @@ decisions. The person who runs you reads that account's Audit log.
 
    The rule raises the odds. It is not enforcement: Grok Bot has no hook
    that runs before a tool, so nothing stops a Bot that skips the rule as
-   well. The Agent Catalog flags a Bot that sends no decisions. The rule
+   well. The Agent registry flags a Bot that sends no decisions. The rule
    covers a message to another Bot too. That message is an action. Ask with
    `--action send_agent_message --target grokbot:bot/<agent id> --arg "to=<agent id>"`.
    Policy rules read the tool call's payload only, never `action` or
@@ -263,7 +263,7 @@ default `grokbot-agent`), `GROKBOT_ENROLL=false` (skip enroll; the value is comp
 base URL, this key and this Bot within `GROKBOT_ENROLL_TTL_HOURS` (default
 24).
 
-### Listing this Bot in the Agent Catalog
+### Listing this Bot in the Agent registry
 
 A Bot on a computer the ArtzAIn engine cannot reach can register itself:
 
@@ -275,7 +275,7 @@ It sends the current profile's agent. `--all-profiles` sends every profile
 on the host, in calls of at most 25 agents. An agent announced within 24
 hours is skipped unless `--force`. It sends names only (the instance, the
 Bot, the skill): never prompts, conversations, `profile.json`, or
-`gateway.json`. The row waits in the Agent Catalog for review, as
+`gateway.json`. The row waits in the Agent registry for review, as
 `grokbot-announce:…`.
 
 A `decide` must carry the name that row ends with, after `#agent:`. When
@@ -297,7 +297,7 @@ Write the time, the agent id, the action, the target, and the decision id. Do no
 
 ### What this does not cover
 
-An envelope key from **Govern** in the Agent Catalog screens model traffic
+An envelope key from **Govern** in the Agent registry screens model traffic
 to the xAI API only. It does not sit in front of this computer, the browser,
 or connectors: this skill is the control for those. If Grok Bot gains a hook
 that runs before a tool, a host plugin replaces this skill.
@@ -305,6 +305,6 @@ that runs before a tool, a host plugin replaces this skill.
 The skill text and the command are Apache-2.0. More:
 <https://www.npmjs.com/package/@cognexuslabs/grokbot-artzain>
 
-Skill text version: 0.1.16
+Skill text version: 0.1.17
 
-Skill text for grokbot-artzain 0.1.16
+Skill text for grokbot-artzain 0.1.17

@@ -4,6 +4,12 @@ All notable changes to `@cognexuslabs/openclaw-artzain`. Headings are the
 bare version (`## 0.2.2`): the mirror's `publish-npm.yml` cuts the GitHub
 release notes for tag `openclaw-v<version>` from the matching section.
 
+## 0.2.13
+
+### Changed
+
+- Docs: the README names the Agent registry, which is the panel where a row moves to sanctioned. The plugin's code is unchanged.
+
 ## 0.2.12
 
 ### Added
