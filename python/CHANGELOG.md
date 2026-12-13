@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.77
+
+### Fixed
+
+- **`artzain policy promote` and `artzain policy retire` no longer report a
+  request that waits for a second approver as a failure.** While a team's
+  second approver setting is on, the engine answers a bundle's promotion, and
+  the retirement of an active bundle, with `202`: the request is filed (a
+  retirement's is sealed as well) and waits until another owner or an admin
+  of the team approves it, and the bundle keeps the status it had. The
+  commands took anything but `200` for a failure, printed `promote failed
+  (202)` or `retire failed (202)` and exited non-zero. They now print that
+  the request was accepted and waits for a second approver, the engine's own
+  message, the status the bundle keeps and the request's id (with a
+  retirement, its sealed entry), and exit `0`. The first line never reads as
+  a change that was made: a promotion or a retirement that took effect still
+  prints `Bundle <id> → active` or `→ retired`, and a script that must tell
+  the two apart reads that line or `GET /api/v1/policy-bundles/<id>`. Every
+  other status fails as before, with the engine's words.
+
 ## 0.6.76
 
 ### Changed
