@@ -212,7 +212,7 @@ jobs:
       # steps are skipped and the pull is anonymous, as before.
       - name: Configure AWS credentials for registry pulls (OIDC)
         if: vars.AWS_REGISTRY_PULL_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_REGISTRY_PULL_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
