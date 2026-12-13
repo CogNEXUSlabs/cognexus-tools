@@ -2078,17 +2078,58 @@ def cmd_policy_push(args: argparse.Namespace) -> None:
     raise SystemExit(f"Push rejected ({status}): {_format_api_error(payload)}")
 
 
+#: What a lifecycle action asks for, as the line for a request that waits says it.
+_LIFECYCLE_REQUEST = {"promote": "promotion", "retire": "retirement"}
+
+
+def _print_shadow_notes(payload: dict[str, Any]) -> None:
+    """The warning and the shadow report a promotion's answer carries."""
+    if payload.get("warning"):
+        print(f"  ! {payload['warning']}")
+    report = payload.get("shadow_report")
+    if isinstance(report, dict):
+        print(f"  shadow: evaluated={report.get('evaluated')} divergence_rate={report.get('divergence_rate')}")
+
+
+def _print_lifecycle_waits(action: str, bundle_id: str, payload: Any) -> None:
+    """The lines for a ``202``: the team asks for a second approver, so the
+    request was accepted and waits until another owner or an admin approves
+    it, and the bundle keeps the status it had. The engine's own message is
+    printed where it gives one."""
+    answer = payload if isinstance(payload, dict) else {}
+    request = answer.get("request") if isinstance(answer.get("request"), dict) else {}
+    what = _LIFECYCLE_REQUEST.get(action, action)
+    label = " ".join(str(part) for part in (request.get("name"), request.get("version")) if part)
+    named = f"Bundle {bundle_id} ({label})" if label else f"Bundle {bundle_id}"
+    print(f"{named}: the {what} was accepted and waits for a second approver.")
+    message = answer.get("message")
+    if isinstance(message, str) and message.strip():
+        print(f"  {message.strip()}")
+    else:
+        print(f"  The {what} waits until another owner or an admin of the team approves it. "
+              "The bundle stays as it is until then.")
+    if answer.get("status"):
+        print(f"  status: {answer['status']} (unchanged)")
+    if request.get("id"):
+        # A retirement's request is sealed when it is filed; a promotion's is not.
+        entry = request.get("entry") if isinstance(request.get("entry"), dict) else {}
+        sealed = f", sealed as entry {entry['decision_id']}" if entry.get("decision_id") else ""
+        print(f"  request: {request['id']}{sealed}")
+    _print_shadow_notes(answer)
+
+
 def _policy_lifecycle(action: str, bundle_id: str) -> None:
     creds = _cli_credentials()
     url = f"{creds.base_url}/api/v1/policy-bundles/{bundle_id}/{action}"
     status, payload = _http_json("POST", url, headers=_policy_auth_headers(creds))
     if status == 200:
         print(f"Bundle {bundle_id} → {payload.get('status', action)}")
-        if payload.get("warning"):
-            print(f"  ! {payload['warning']}")
-        report = payload.get("shadow_report")
-        if isinstance(report, dict):
-            print(f"  shadow: evaluated={report.get('evaluated')} divergence_rate={report.get('divergence_rate')}")
+        _print_shadow_notes(payload)
+        return
+    if status == 202:
+        # Accepted, not made: the command did what was asked, so it ends with
+        # status 0. Asking again would only be answered with the same request.
+        _print_lifecycle_waits(action, bundle_id, payload)
         return
     raise SystemExit(f"{action} failed ({status}): {_format_api_error(payload)}")
 
