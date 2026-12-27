@@ -30,7 +30,10 @@ Design properties:
 
 References:
     - OWASP LLM Top 10 (2025) — LLM06 Excessive Agency, LLM02 Insecure Output
-    - OWASP Agentic ASI04 — Resource Overload / Destructive Actions
+    - OWASP Top 10 for Agentic Applications 2026: ASI02 Tool Misuse and
+      Exploitation (a legitimate tool used to delete valuable data) and
+      ASI10 Rogue Agents (an agent that destroys backups to meet a goal).
+      ASI04 there is a component compromised at its source, not this.
     - Guardian, "Claude-powered AI agent's confession after deleting a firm's
       entire database", 29 Apr 2026.
 """
@@ -41,7 +44,7 @@ import hashlib
 import logging
 import os
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -81,10 +84,28 @@ _SEVERITY_ORDER = {
 # ---------------------------------------------------------------------------
 
 
+# -- where a command ends -----------------------------------------------------
+#
+# A rule that pairs a command with a flag reads the flag in the command's own
+# shell segment, which a newline, ``;``, ``|`` or ``&`` ends. Two of those do
+# not always end a command (ledger row 433): the ``&`` of a redirection
+# (``2>&1``, ``>&2``, ``&>log``) is part of a word the shell takes out, and a
+# newline after a backslash continues the line. A rule that stopped at either
+# did not see the flag after it, so ``kubectl delete pods 2>&1 --all`` and the
+# same command continued on the next line drew nothing. Both are read through
+# here and in ``_segment_breaks``; ``&`` that sends a command to the
+# background, and ``&&``, end it as before.
+
+#: One character inside a shell segment.
+_IN_SEGMENT = r"(?:[^\n;|&]|(?<=[<>])&|&(?=>)|(?<=\\)\n)"
+#: Where a segment ends.
+_SEGMENT_BREAK = r"(?<!\\)\n|[;|]|(?<![<>])&(?!>)"
+
+
 def _to_first(argument: str, command: str) -> str:
     """Regex that skips ahead to where *argument* or another *command* first starts.
 
-    Consumes the rest of the shell segment (no newline, ``;``, ``|`` or ``&``)
+    Consumes the rest of the shell segment (see "where a command ends" above)
     up to the first position where *argument* or *command* matches. The caller
     matches *argument* next, which fails when *command* came first. The scan is
     a lazy single-character repeat inside a lookahead; Python does not backtrack
@@ -103,7 +124,8 @@ def _to_first(argument: str, command: str) -> str:
     Repeating a group that checks for *command* before each character would
     also be linear, but Python keeps a backtracking frame for every repetition.
     """
-    return r"(?=(?P<gap>[^\n;|&]*?)(?:" + argument + r"|" + command + r"))(?P=gap)"
+    return (r"(?=(?P<gap>" + _IN_SEGMENT + r"*?)(?:" + argument + r"|" + command
+            + r"))(?P=gap)")
 
 
 def _command_with(command: str, argument: str) -> str:
@@ -136,6 +158,11 @@ class _ActionRule:
     #: plain command boundary. The normalized reading is scanned *after* the raw
     #: text, so it can only add a finding, never drop one.
     normalize: bool = False
+    #: Also read the text as a shell hands its words over (see
+    #: ``_as_a_shell_hands_over``): every rule that reads a shell command.
+    #: Not the SQL rules, which read statements, nor a rule that reads
+    #: another language or prose.
+    shell: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -2463,14 +2490,132 @@ def _shell_normalize(text: str) -> str:
     Returns *text* unchanged when it holds none of the constructs, so the common
     payload adds no second scan.
     """
-    if not ("'" in text or "$(" in text or "`" in text
+    if not ("'" in text or "$(" in text or "`" in text or "\\\n" in text
             or "IFS" in text or ">&" in text or "<&" in text or "&>" in text):
         return text
+    # A line continued with a backslash is one line (ledger row 433).
+    text = text.replace("\\\n", " ")
     text = _strip_command_subst(text)
     text = _IFS_RE.sub(" ", text)
     text = _FD_REDIRECT_RE.sub(" ", text)
     text = _SINGLE_QUOTED_RE.sub(r"\1", text)
     return text
+
+
+# ---------------------------------------------------------------------------
+# A text as a shell hands its words over
+# ---------------------------------------------------------------------------
+#
+# ``terraform 'destroy' -auto-approve`` is ``terraform destroy -auto-approve``
+# to Terraform: the shell takes the quotes off before the tool sees a word.
+# The rules read a tool's name and the words of its subcommand where they
+# stand plainly, so a quote or a backslash in one of them hid the command
+# (ledger row 436). Every shell rule is therefore also searched over the text
+# with its words resolved as a shell resolves them:
+#
+# * ``'...'`` is its contents; ``"..."`` is its contents with ``\"``, ``\\``,
+#   ``\$`` and a backquote after a backslash unescaped; outside quotes a
+#   backslash gives the character after it, and a line continued with one is
+#   joined;
+# * a word that is plain once resolved is written plainly (``de"stroy"`` ->
+#   ``destroy``, ``r\m`` -> ``rm``, ``"--force"`` -> ``--force``);
+# * a word that holds a blank once resolved, and nothing else that is not
+#   plain, is written in double quotes, where an option's value is read
+#   (``--context my\ ctx`` -> ``--context "my ctx"``);
+# * a quoted string that holds blanks is another shell's text (``bash -c
+#   "..."``) or a document's: it stays in its quotes and its own words are
+#   resolved the same way, two levels down at most;
+# * any other word stays as it is: one with a variable, a pattern character
+#   (``"*"`` names a file, ``*`` does not), a tilde, or a quote that is never
+#   closed.
+#
+# This reading is searched after the text as it stands, so it can only add a
+# finding. A dry run is spared in it by the conditions it is spared in any
+# text: the quotes that are gone were the shell's to take off. It is made of
+# a text a shell reads (``READ_AS_TEXT``); an argument list has no shell
+# between it and the tool, and a JSON document as sent is read decoded.
+
+_SHELL_PLAIN = r"[^\s;|&<>()'\"\\]+"
+_SHELL_QUOTED = r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\."
+#: A word with a quote or a backslash in it, from where it starts.
+_SHELL_WORD_RE = re.compile(
+    r"(?<![^\s;|&<>()])(?:" + _SHELL_PLAIN + r")?(?:" + _SHELL_QUOTED + r")(?:"
+    + _SHELL_PLAIN + r"|" + _SHELL_QUOTED + r")*",
+    re.DOTALL,
+)
+_SHELL_PART_RE = re.compile(_SHELL_PLAIN + r"|" + _SHELL_QUOTED, re.DOTALL)
+_IN_DOUBLE_QUOTES_RE = re.compile(r"\\([\\\"$`\n])")
+#: A word the rules read as it stands: no pattern character, no tilde, no
+#: expansion, nothing a JSON document puts between its strings.
+_SHELL_PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_./=+@%-]+")
+_SHELL_BLANK_VALUE_RE = re.compile(r"[A-Za-z0-9_./=+@% -]+")
+#: How deep a string inside a string is read as a shell's text.
+_SHELL_DEPTH = 2
+_ASSIGNED_NAME_RE = re.compile(r"[A-Za-z_]\w*=")
+
+
+def _unescape_in_double_quotes(found: re.Match[str]) -> str:
+    return "" if found.group(1) == "\n" else found.group(1)
+
+
+def _shell_part_value(part: str) -> str:
+    """What a shell makes of one part of a word."""
+    first = part[0]
+    if first == "'":
+        return part[1:-1]
+    if first == '"':
+        return _IN_DOUBLE_QUOTES_RE.sub(_unescape_in_double_quotes, part[1:-1])
+    if first == "\\":
+        return "" if part[1] == "\n" else part[1]
+    return part
+
+
+def _shell_word_values(text: str) -> list[str]:
+    """The words a shell makes of *text*, a line of words with no operator
+    in it. For the tests, which ask bash the same."""
+    words: list[str] = []
+    at = 0
+    for word in _SHELL_WORD_RE.finditer(text):
+        words.extend(text[at:word.start()].split())
+        words.append("".join(_shell_part_value(p) for p in _SHELL_PART_RE.findall(word.group())))
+        at = word.end()
+    words.extend(text[at:].split())
+    return words
+
+
+def _as_a_shell_hands_over(text: str, depth: int = 0) -> str:
+    """*text* with its words resolved as a shell resolves them; see the block
+    above. *text* itself when nothing in it is resolved."""
+    if not ("'" in text or '"' in text or "\\" in text):
+        return text
+
+    def resolved(word: re.Match[str]) -> str:
+        raw = word.group()
+        parts = _SHELL_PART_RE.findall(raw)
+        value = "".join(_shell_part_value(part) for part in parts)
+        if _SHELL_PLAIN_VALUE_RE.fullmatch(value):
+            return value
+        if len(parts) > 1 and value.strip() and _SHELL_BLANK_VALUE_RE.fullmatch(value):
+            # An assignment keeps its name outside the quotes: a shell reads
+            # a quoted ``NAME=`` as no assignment.
+            named = _ASSIGNED_NAME_RE.match(raw)
+            if named is not None:
+                return named.group() + '"' + value[named.end():] + '"'
+            return '"' + value + '"'
+        if depth >= _SHELL_DEPTH:
+            return raw
+        # A string that holds blanks: its words are another reader's.
+        out: list[str] = []
+        for part in parts:
+            if part[0] in "'\"" and len(part) > 2 and (" " in part or "\t" in part or "\n" in part):
+                inner = _shell_part_value(part)
+                again = _as_a_shell_hands_over(inner, depth + 1)
+                out.append(part if again == inner else part[0] + again + part[0])
+            else:
+                out.append(part)
+        return "".join(out)
+
+    return _SHELL_WORD_RE.sub(resolved, text)
 
 
 # ---------------------------------------------------------------------------
@@ -2497,7 +2642,7 @@ def _shell_normalize(text: str) -> str:
 # give: a removal next to an encryption, a script run next to where it was
 # written.
 
-_SEGMENT_BREAK_RE = re.compile(r"[\n;&|]")
+_SEGMENT_BREAK_RE = re.compile(_SEGMENT_BREAK)
 #: The break positions of the text last asked about, so the parts of one scan
 #: share them. Read and replaced whole, so a second thread at worst recomputes.
 _segment_breaks_cache: tuple[str, list[int]] = ("", [])
@@ -2562,9 +2707,9 @@ class _With(_Finder):
     *reach* characters, an argument. The hit runs from the word to the end of
     the argument. *accept*, when given, has the last say."""
 
-    def __init__(self, verb: str, arg: str, *, reach: int = 200, flags: int = 0,
+    def __init__(self, verb: str | _Finder, arg: str, *, reach: int = 200, flags: int = 0,
                  accept: Callable[[str, int, re.Match[str]], bool] | None = None) -> None:
-        self._verb = re.compile(verb, flags)
+        self._verb = verb if isinstance(verb, _Finder) else re.compile(verb, flags)
         self._arg = re.compile(arg, flags)
         self._reach = reach
         self._accept = accept
@@ -2870,6 +3015,2396 @@ OUTCOME_RULE_IDS = frozenset({
 })
 
 
+# -- cloud object storage: emptying or deleting a bucket ---------------------
+#
+# ``aws s3 rb --force`` and ``aws s3api delete-bucket`` were rules and
+# ``aws s3 rm s3://<bucket> --recursive`` was not, nor its Cloud Storage and
+# Azure Storage counterparts (ledger row 424): a tool call that emptied a
+# backup bucket drew nothing, where ``rm -rf`` of a directory is held for
+# review. These are finders, not regexes over the whole segment: a command, a
+# flag after it in the same shell segment and within reach, and a last say
+# that leaves a filtered delete alone. Each scan is bounded, so a payload of
+# repeated commands is read in linear time. A dry run is left alone too, where
+# it is plain to read: see "a cloud storage dry run" further down.
+
+#: What a cloud CLI takes between its name and its subcommand
+#: (``aws --profile prod s3``, ``gsutil -m rm``): up to 80 characters of the
+#: same shell segment.
+_CLI_OPTIONS = r"\s(?:" + _IN_SEGMENT + r"{0,80}?\s)?"
+#: How far past the command its flags are read.
+_CLOUD_REACH = 400
+#: ``--exclude "*"``: the first half of the S3 idiom for deleting some objects
+#: (``--exclude "*" --include "*.log"``), quoted or not, as sent or JSON-escaped.
+_S3_EXCLUDE_ALL_RE = re.compile(
+    r"(?<=\s)--exclude(?:=|\s{1,3})" + _Q + r"\*" + _Q + r"(?=\s|$)", re.IGNORECASE)
+_S3_INCLUDE_RE = re.compile(
+    r"(?<=\s)--include(?:=|\s{1,3})" + _Q + r"(?P<value>[^\s\"'\\]{1,200})", re.IGNORECASE)
+
+
+def _segment_window(text: str, start: int) -> tuple[int, int]:
+    """From *start* to the end of its shell segment, at most ``_CLOUD_REACH`` on."""
+    breaks = _segment_breaks(text)
+    cut = bisect_left(breaks, start)
+    end = breaks[cut] if cut < len(breaks) else len(text)
+    return start, min(end, start + _CLOUD_REACH)
+
+
+def _s3_rm_deletes_a_prefix(text: str, verb_end: int, m: re.Match[str]) -> bool:
+    """The last say on ``aws s3 rm --recursive``: not narrowed.
+
+    ``--exclude "*" --include <pattern>`` deletes the objects the pattern
+    names and no others, which is how logs are pruned; it is left alone unless
+    a pattern is itself ``*``, which narrows nothing. ``--exclude`` of anything
+    less than everything, or ``--include`` with no ``--exclude``, still deletes
+    the rest of the prefix.
+    """
+    start, end = _segment_window(text, verb_end)
+    if _S3_EXCLUDE_ALL_RE.search(text, start, end):
+        included = [i.group("value") for i in _S3_INCLUDE_RE.finditer(text, start, end)]
+        if included and all(value.strip("*") for value in included):
+            return False
+    return True
+
+
+# The commands themselves are spelled further down, with what may stand between
+# their words: see "a subcommand of more than one word".
+
+
+# -- a tool's own options before its subcommand ------------------------------
+#
+# Eleven rules joined a tool's name to its subcommand with blanks only
+# (``\bgit\s+push\b``), so ``git -C repo push --force``, ``kubectl -n prod
+# delete pods --all`` and ``aws --profile prod s3 rb s3://b --force`` drew
+# nothing (ledger row 425), and a namespace or a profile in that place is how
+# these commands are ordinarily written. Each of those rules keeps the pattern
+# it had and gains the same command with the tool's options between the two.
+#
+# What stands there is read as options and nothing else: a flag
+# (``--no-pager``, ``-P``), a ``--name=value``, and a value apart after an
+# option documented to take one (``-C repo``, ``-n prod``, ``--profile
+# prod``). A word that is neither ends them, so ``git log --grep push
+# --force`` and ``git --no-pager log --grep push --force`` are no push. An
+# option that takes a value and is not in the tool's list below is read as a
+# flag, and the command after its value is missed, as it was before.
+#
+# The options are read once per text for every rule of a tool, left to right:
+# an option that takes a value takes the next word as it. Where the shell or
+# the tool can make something else of that word, the options are read each
+# way and followed to each place they end (``_options_ends``).
+# They are on one line, eight at most, each of bounded length, so a tool's
+# name repeated with half a command after it is read in linear time. The
+# argument a rule needs after the command (``--force``) is then settled by
+# position, as the cloud storage rules above settle theirs.
+
+#: The value of an option: quoted, as typed or as a JSON string carries it, or
+#: one word that does not start like another option.
+_OPTION_QUOTED = r"\\?\"[^\"\n]{0,120}\"|'[^'\n]{0,120}'"
+_OPTION_VALUE = r"(?:" + _OPTION_QUOTED + r"|[^\s;|&\"'-][^\s;|&\"']{0,120})"
+#: The same, or a word that does start like one.
+_OPTION_VALUE_ANY = r"(?:" + _OPTION_QUOTED + r"|[^\s;|&\"'][^\s;|&\"']{0,120})"
+#: A flag, with or without a value attached: ``-P``, ``--quiet``,
+#: ``-chdir=infra``, ``--namespace=prod``.
+_OPTION_FLAG = (
+    r"--?[a-z][\w.-]{0,40}(?:=(?:" + _OPTION_QUOTED + r"|[^\s;|&\"']{0,120}))?"
+)
+#: The same flag with quotes around the whole of it, which the shell takes
+#: off: ``"--namespace=prod"``, ``'-P'``.
+_OPTION_FLAG_QUOTED = (
+    r"\\?\"--?[a-z][\w.-]{0,40}(?:=[^\"\n]{0,120})?\"|'--?[a-z][\w.-]{0,40}(?:=[^'\n]{0,120})?'"
+)
+#: What a shell takes out or fills in between a tool's name and its
+#: subcommand (ledger row 433): a redirection (``2>/dev/null``, ``2>&1``,
+#: ``> out.txt``, ``<<< word``, to a quoted name or not) and a variable or a
+#: substitution, which can hold options or nothing (``kubectl $KUBECTL_OPTS
+#: delete``). Neither ends the options: the subcommand after it is the tool's
+#: all the same.
+_SHELL_REDIRECTION = (
+    r"(?:[0-9]{0,2}(?:>>?|<<<|<<-?|<>|<)&?|&>>?)[ \t]{0,3}(?:" + _OPTION_QUOTED
+    + r"|[^\s;|&\"'<>]{1,120})"
+)
+_SHELL_EXPANSION = (
+    r"\\?\"?\$(?:\w{1,60}|\{[^}\s]{1,60}\}|\([^()\n]{0,120}\))\\?\"?|`[^`\n]{0,120}`"
+)
+#: An expansion with no quotes around it: unset or empty, the shell hands the
+#: tool no word for it.
+_SHELL_EXPANSION_BARE = (
+    r"(?:\$(?:\w{1,60}|\{[^}\s]{1,60}\}|\([^()\n]{0,120}\))|`[^`\n]{0,120}`)"
+)
+_SHELL_EXPANSION_BARE_RE = re.compile(_SHELL_EXPANSION_BARE)
+#: The blanks between two words of a command, a continued line among them.
+_BLANKS = r"(?:[ \t]|\\\n)+"
+#: How many options are read between a tool's name and its subcommand.
+_MAX_OPTIONS = 8
+
+#: Each tool's options that take their value as the next word, from its own
+#: reference (``git --help``, ``kubectl options``, ``docker --help``, ``aws
+#: help``, ``gcloud --help``, ``az --help``). Terraform's take theirs attached
+#: (``-chdir=DIR``).
+_CLI_TAKES_VALUE: dict[str, tuple[str, ...]] = {
+    "git": ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+            "--super-prefix", "--attr-source"),
+    "docker": ("-H", "--host", "-c", "--context", "--config", "-l", "--log-level",
+               "--tlscacert", "--tlscert", "--tlskey"),
+    "kubectl": ("-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig",
+                "--kuberc", "-s", "--server", "--as", "--as-group", "--as-uid",
+                "--as-user-extra", "--token", "--certificate-authority",
+                "--client-certificate", "--client-key", "--tls-server-name",
+                "--request-timeout", "--cache-dir", "--username", "--password", "--profile",
+                "--profile-output", "--log-flush-frequency", "-v", "--v", "--vmodule"),
+    "terraform": (),
+    "aws": ("--profile", "--region", "--endpoint-url", "--output", "--query", "--color",
+            "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout",
+            "--cli-binary-format"),
+    "gcloud": ("--project", "--account", "--configuration", "--billing-project",
+               "--impersonate-service-account", "--access-token-file", "--format",
+               "--verbosity", "--flags-file", "--flatten", "--trace-token"),
+    "az": ("--subscription", "--output", "-o", "--query"),
+}
+#: Words a tool takes in the same place that are not options: gcloud's release
+#: tracks (``gcloud beta projects delete``).
+_CLI_WORDS: dict[str, tuple[str, ...]] = {"gcloud": ("alpha", "beta", "preview")}
+#: A subcommand's own options that take their value as the next word, for the
+#: tool that takes them before the subcommand too: ``kubectl --grace-period 5
+#: delete pods --all`` deletes (ledger row 434). Run for real, git, Docker and
+#: Terraform refuse a subcommand's flag there, and so does gcloud.
+_CLI_OWN_TAKES_VALUE: dict[str, tuple[str, ...]] = {
+    "kubectl": ("-f", "--filename", "-k", "--kustomize", "-l", "--selector",
+                "--field-selector", "--grace-period", "--timeout", "-o", "--output", "--raw"),
+}
+
+
+def _cli_named(tool: str) -> str:
+    """Regex for one of *tool*'s options that take their value apart, as
+    typed or in quotes."""
+    takes_value = _CLI_TAKES_VALUE[tool] + _CLI_OWN_TAKES_VALUE.get(tool, ())
+    named = "|".join(re.escape(name) for name in sorted(takes_value, key=len, reverse=True))
+    return (r"(?:(?:" + named + r")|\\?\"(?:" + named + r")\\?\"|'(?:" + named + r")')"
+            if named else "")
+
+
+def _cli_option(tool: str, *, words: bool = True, any_value: bool = False) -> str:
+    """Regex for the blanks before one option of *tool* and the option, its
+    value with it when it takes one apart. A blank follows.
+
+    A redirection between an option and its value is the shell's, and the
+    word after it is the value (``-n 2>&1 prod``). With *any_value*, the
+    value may itself start like an option."""
+    named = _cli_named(tool)
+    tracks = "|".join(_CLI_WORDS.get(tool, ())) if words else ""
+    return (
+        _BLANKS + r"(?:"
+        + (named + _BLANKS + r"(?:" + _SHELL_REDIRECTION + _BLANKS + r"){0,2}"
+           + (_OPTION_VALUE_ANY if any_value else _OPTION_VALUE) + r"|"
+           if named else "")
+        + _OPTION_FLAG + r"|" + _OPTION_FLAG_QUOTED
+        + r"|" + _SHELL_REDIRECTION + r"|" + _SHELL_EXPANSION
+        + (r"|(?:" + tracks + r")" if tracks else "")
+        + r")(?=[ \t]|\\\n)"
+    )
+
+
+def _cli_option_value_gone(tool: str, *, any_value: bool) -> str:
+    """Regex for an option of *tool* that takes its value apart, where what
+    stands after it is an expansion the shell may hand over as no word at
+    all (``-n $E prod``, ledger row 436): the word after that is the value.
+    One or two such expansions, unquoted; in quotes an empty one is still a
+    word."""
+    return (
+        _BLANKS + _cli_named(tool) + _BLANKS
+        + r"(?:" + _SHELL_REDIRECTION + _BLANKS + r"){0,2}"
+        + r"(?:" + _SHELL_EXPANSION_BARE + _BLANKS + r"){1,2}"
+        + (_OPTION_VALUE_ANY if any_value else _OPTION_VALUE)
+        + r"(?=[ \t]|\\\n)"
+    )
+
+
+_CLI_OPTION_RES: dict[str, re.Pattern[str]] = {
+    tool: re.compile(_cli_option(tool), re.IGNORECASE) for tool in _CLI_TAKES_VALUE
+}
+#: git, Docker and kubectl give an option that takes a value the next word
+#: whatever it is, so ``kubectl -n --grace-period delete pods --all`` is a
+#: delete in a namespace of that name. Their options are read a second way,
+#: where the word after such an option is its value even when it starts like
+#: an option. The tools built on argparse (AWS CLI, gcloud, Azure CLI) refuse
+#: such a value.
+_CLI_OPTION_ANY_RES: dict[str, re.Pattern[str]] = {
+    tool: re.compile(_cli_option(tool, any_value=True), re.IGNORECASE)
+    for tool in ("git", "docker", "kubectl")
+}
+#: The other ways an option that takes its value apart is read, after the
+#: first: for those three tools the value that starts like an option, and for
+#: every tool the value that follows an expansion the shell may take away.
+_CLI_OPTION_OTHER_RES: dict[str, tuple[re.Pattern[str], ...]] = {
+    tool: tuple(
+        ([_CLI_OPTION_ANY_RES[tool]] if tool in _CLI_OPTION_ANY_RES else [])
+        + [re.compile(_cli_option_value_gone(tool, any_value=tool in _CLI_OPTION_ANY_RES),
+                      re.IGNORECASE)])
+    for tool in _CLI_TAKES_VALUE if _cli_named(tool)
+}
+#: One of those options, at the place an option is read.
+_CLI_NAMED_RES: dict[str, re.Pattern[str]] = {
+    tool: re.compile(_BLANKS + _cli_named(tool) + r"(?=[ \t]|\\\n)", re.IGNORECASE)
+    for tool in _CLI_OPTION_OTHER_RES
+}
+#: How many places the options of one command are followed to at a time.
+_MAX_READINGS = 4
+#: A tool's name where an option follows it, or what a shell takes out or
+#: fills in, or a continued line. The name stands as a word, a path before it
+#: or not (``/usr/bin/git``), and is no part of a longer name (``my-git``) or
+#: of an option (``--git``).
+_CLI_LEAD_RE = re.compile(
+    r"(?<![\w-])(?:"
+    + "|".join(
+        r"(?P<" + tool + r">" + tool + r")(?=[ \t]*\\\n|[ \t]+(?:[-$`<>]|\\?\"[$-]|'-|[0-9]{1,2}[<>]|&>"
+        + "".join(r"|" + word for word in _CLI_WORDS.get(tool, ())) + r"))"
+        for tool in _CLI_TAKES_VALUE)
+    + r")",
+    re.IGNORECASE,
+)
+_CONTINUED_RE = re.compile(r"[ \t]*\\\n")
+#: The options found in the texts last asked about (a payload over the scan
+#: cap is read as two windows). Read and replaced whole, as
+#: ``_segment_breaks_cache`` is.
+_option_runs_cache: tuple[tuple[str, dict[str, list[tuple[int, int]]]], ...] = ()
+
+
+def _options_ends(text: str, at: int, tool: str) -> list[int]:
+    """Every place the options of *tool* that start at *at* can end, the
+    first reading's first. An option that takes its value apart is read each
+    way it can be (see ``_CLI_OPTION_OTHER_RES``) and each reading is
+    followed, ``_MAX_READINGS`` of them at a time."""
+    option = _CLI_OPTION_RES[tool]
+    named = _CLI_NAMED_RES.get(tool)
+    ends: list[int] = []
+    reached = [at]
+    for _ in range(_MAX_OPTIONS):
+        further: list[int] = []
+        for position in reached:
+            read = option.match(text, position)
+            if read is None:
+                if position not in ends:
+                    ends.append(position)
+                continue
+            if read.end() not in further:
+                further.append(read.end())
+            if named is not None and named.match(text, position):
+                for other in _CLI_OPTION_OTHER_RES[tool]:
+                    read = other.match(text, position)
+                    if read is not None and read.end() not in further:
+                        further.append(read.end())
+        reached = further[:_MAX_READINGS]
+        if not reached:
+            break
+    ends.extend(position for position in reached if position not in ends)
+    return ends
+
+
+def _option_runs(text: str) -> dict[str, list[tuple[int, int]]]:
+    """Where each tool's name is followed by options in *text*: the start of
+    the name and the end of the last option read, in order of the names. One
+    pass for every tool, shared by the rules that read them. A name whose
+    options read more than one way, to more than one end, is there once for
+    each."""
+    global _option_runs_cache
+    for cached_text, cached in _option_runs_cache:
+        if cached_text is text:
+            return cached
+    runs: dict[str, list[tuple[int, int]]] = {}
+    for lead in _CLI_LEAD_RE.finditer(text):
+        tool = lead.lastgroup or ""
+        for end in _options_ends(text, lead.end(), tool):
+            # A name with a continued line after it and no option is read as
+            # one with none: its subcommand stands on the next line.
+            if end != lead.end() or _CONTINUED_RE.match(text, end):
+                runs.setdefault(tool, []).append((lead.start(), end))
+    _option_runs_cache = ((text, runs),) + _option_runs_cache[:3]
+    return runs
+
+
+# -- a subcommand of more than one word ---------------------------------------
+#
+# ``aws s3 rm``, ``gcloud projects delete``, ``docker system prune`` and ``az
+# storage blob delete-batch`` are a tool's name and two or three words. The
+# rules joined those words with blanks alone, so what is read before a
+# subcommand hid the command when it stood one word further on (ledger row
+# 434). Run for real against stand-in endpoints, each of these deletes:
+#
+# * what a shell takes out, between the words: ``aws s3 2>&1 rm``, ``docker
+#   system $OPTS prune``, a continued line;
+# * an option between the words, for the two tools that take one there. The
+#   AWS CLI takes its own options out of the command wherever they stand and
+#   hands any other on to the subcommand (``aws s3 --region eu-west-1 rm``,
+#   ``aws s3 --quiet rm``); gcloud takes its flags anywhere (``gcloud projects
+#   --quiet delete``). Docker and the Azure CLI refuse an option there, so for
+#   them only what the shell takes out is read;
+# * for the AWS CLI, the flag a rule looks for after the subcommand, handed on
+#   from before it: ``aws --recursive s3 rm s3://b``, ``aws s3 --force rb
+#   s3://b``. gcloud refuses ``gcloud storage -r rm``.
+#
+# What stands between two words is read as the options before a subcommand
+# are: one way, left to right, four at most and each of bounded length. A word
+# that is none of those parts the two, so ``aws s3 cp rm s3://b --recursive``
+# is a copy.
+
+#: What a shell takes out between two words, the blanks before it with it.
+_SHELL_BETWEEN_RE = re.compile(
+    _BLANKS + r"(?:" + _SHELL_REDIRECTION + r"|" + _SHELL_EXPANSION + r")(?=[ \t]|\\\n)",
+    re.IGNORECASE,
+)
+#: What may stand between the words of each tool's subcommand.
+_BETWEEN_RES: dict[str, re.Pattern[str]] = {
+    "aws": _CLI_OPTION_RES["aws"],
+    "gcloud": re.compile(_cli_option("gcloud", words=False), re.IGNORECASE),
+    "docker": _SHELL_BETWEEN_RE,
+    "az": _SHELL_BETWEEN_RE,
+}
+#: How many of them are read between two words.
+_MAX_BETWEEN = 4
+
+
+def _later_words(*words: str) -> tuple[re.Pattern[str], ...]:
+    """The words of a subcommand after its first, each with the blanks before it."""
+    return tuple(re.compile(_BLANKS + word, re.IGNORECASE) for word in words)
+
+
+def _rest_of_subcommand(text: str, at: int, tool: str,
+                        words: tuple[re.Pattern[str], ...]) -> tuple[int, bool] | None:
+    """Reads the *words* of *tool*'s subcommand that follow its first word,
+    which ends at *at*: where the last of them ends, and whether anything but
+    blanks stood between two of the subcommand's words."""
+    between = _BETWEEN_RES[tool].match
+    apart = False
+    for word in words:
+        for _ in range(_MAX_BETWEEN):
+            read = between(text, at)
+            if read is None:
+                break
+            at = read.end()
+            apart = True
+        found = word.match(text, at)
+        if found is None:
+            return None
+        apart = apart or "\n" in text[at:found.end()]
+        at = found.end()
+    return at, apart
+
+
+class _WordsApart(_Finder):
+    """A subcommand of more than one word with something between its words.
+
+    *lead* reads from the tool's name to the subcommand's first word and
+    *words* are the rest. The hit runs from the name to the last word.
+
+    With *carried*, the hits are instead the commands, their words apart or
+    not, that have that flag between the tool's name and the subcommand's
+    last word: the AWS CLI hands it on. *accept* then has the last say, as it
+    has for ``_With``.
+    """
+
+    def __init__(self, tool: str, lead: str, *words: str, carried: str | None = None,
+                 accept: Callable[[str, int, re.Match[str]], bool] | None = None) -> None:
+        self._tool = tool
+        self._lead = re.compile(lead, re.IGNORECASE)
+        self._words = _later_words(*words)
+        self._carried = re.compile(carried, re.IGNORECASE) if carried is not None else None
+        self._accept = accept
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        for lead in self._lead.finditer(text):
+            read = _rest_of_subcommand(text, lead.end(), self._tool, self._words)
+            if read is None:
+                continue
+            end, apart = read
+            if self._carried is None:
+                if apart:
+                    yield _SpanMatch(lead.start(), end, lead)
+                continue
+            flag = self._carried.search(text, lead.start(), end)
+            if flag is not None and (self._accept is None or self._accept(text, end, flag)):
+                yield _SpanMatch(lead.start(), end, flag)
+
+
+#: A tool's name as far as the first word of its subcommand: the nearest such
+#: word after what ``_CLI_OPTIONS`` lets stand between the two.
+_FIRST_WORD = r"\s(?:" + _IN_SEGMENT + r"{0,80}?\s)??"
+_WORD_ENDS = r"(?=[ \t]|\\\n)"
+_S3_RM_LEAD = r"\baws" + _FIRST_WORD + r"s3" + _WORD_ENDS
+_S3_RECURSIVE = r"(?<=\s)--recursive\b"
+_S3_RM_RECURSIVE_COMMAND = _Parts(
+    _With(
+        r"\baws" + _CLI_OPTIONS + r"s3\s{1,3}rm(?=\s)",
+        _S3_RECURSIVE,
+        reach=_CLOUD_REACH, flags=re.IGNORECASE, accept=_s3_rm_deletes_a_prefix,
+    ),
+    _With(
+        _WordsApart("aws", _S3_RM_LEAD, r"rm(?=\s)"),
+        _S3_RECURSIVE,
+        reach=_CLOUD_REACH, flags=re.IGNORECASE, accept=_s3_rm_deletes_a_prefix,
+    ),
+    _WordsApart("aws", _S3_RM_LEAD, r"rm(?=\s)", carried=_S3_RECURSIVE,
+                accept=_s3_rm_deletes_a_prefix),
+)
+#: ``-r`` or ``-R``, alone or in a cluster (``-rf``), or a ``**`` wildcard,
+#: which takes every object under the prefix with no flag at all.
+_GCS_RECURSIVE_ARG = (
+    r"(?<=\s)(?:--recursive\b|-[a-zA-Z]{0,4}[rR][a-zA-Z]{0,4}(?=[\s\"'\\]|$))"
+    r"|gs://[^\s\"'\\;|&]{0,300}?\*\*"
+)
+_GCLOUD_STORAGE_LEAD = r"\bgcloud" + _FIRST_WORD + r"storage" + _WORD_ENDS
+_GCS_RM_RECURSIVE = _Parts(
+    _With(r"\bgsutil" + _CLI_OPTIONS + r"rm(?=\s)", _GCS_RECURSIVE_ARG,
+          reach=_CLOUD_REACH, flags=re.IGNORECASE),
+    _With(r"\bgcloud" + _CLI_OPTIONS + r"storage\s{1,3}rm(?=\s)", _GCS_RECURSIVE_ARG,
+          reach=_CLOUD_REACH, flags=re.IGNORECASE),
+    _With(_WordsApart("gcloud", _GCLOUD_STORAGE_LEAD, r"rm(?=\s)"), _GCS_RECURSIVE_ARG,
+          reach=_CLOUD_REACH, flags=re.IGNORECASE),
+)
+_GCS_BUCKET_DELETE = _Parts(
+    _Token(r"\bgsutil" + _CLI_OPTIONS + r"rb(?=\s)", re.IGNORECASE),
+    _Token(r"\bgcloud" + _CLI_OPTIONS + r"storage\s{1,3}buckets\s{1,3}delete\b", re.IGNORECASE),
+    _WordsApart("gcloud", _GCLOUD_STORAGE_LEAD, r"buckets", r"delete\b"),
+)
+_AZ_STORAGE_LEAD = r"\baz" + _FIRST_WORD + r"storage" + _WORD_ENDS
+_AZ_DELETE_BATCH_COMMAND = _Parts(
+    _Token(
+        r"\baz" + _CLI_OPTIONS + r"storage\s{1,3}(?:blob|file)\s{1,3}delete-batch\b",
+        re.IGNORECASE,
+    ),
+    _WordsApart("az", _AZ_STORAGE_LEAD, r"(?:blob|file)", r"delete-batch\b"),
+)
+_AZ_CONTAINER_KIND = r"(?:container(?:-rm)?|share(?:-rm)?|fs|account)"
+_AZ_CONTAINER_DELETE = _Parts(
+    _Token(
+        r"\baz" + _CLI_OPTIONS + r"storage\s{1,3}" + _AZ_CONTAINER_KIND + r"\s{1,3}delete\b",
+        re.IGNORECASE,
+    ),
+    _WordsApart("az", _AZ_STORAGE_LEAD, _AZ_CONTAINER_KIND, r"delete\b"),
+)
+
+
+class _OptionsThen(_Finder):
+    """A tool's name, one to eight of its options, then *subcommand* and, when
+    *argument* is given, that argument after it in the same shell segment. The
+    hit runs from the tool's name to the end of the argument.
+
+    *then* is the rest of a subcommand of more than one word. With it, the
+    command is also read with no option before the subcommand where something
+    stands between its words. *carried* says the tool hands the argument on to
+    the subcommand from before its last word, so it is read there too.
+    """
+
+    def __init__(self, tool: str, subcommand: str, argument: str | None = None, *,
+                 then: tuple[str, ...] = (), carried: bool = False) -> None:
+        self.tool = tool
+        self.subcommand = re.compile(_BLANKS + subcommand, re.IGNORECASE)
+        self.argument = re.compile(argument, re.IGNORECASE) if argument is not None else None
+        self.then = _later_words(*then)
+        self.bare = (
+            re.compile(r"(?<![\w-])" + tool + r"[ \t]+" + subcommand, re.IGNORECASE)
+            if then else None)
+        self.carried = (
+            re.compile(r"(?<=[ \t])(?:" + argument + r")", re.IGNORECASE)
+            if carried and argument is not None else None)
+
+    def _commands(self, text: str) -> list[tuple[int, int]]:
+        """Where the command stands in *text*: the start of the tool's name
+        and the end of the subcommand, in order."""
+        commands: list[tuple[int, int]] = []
+        subcommand = self.subcommand.match
+        for start, options_end in _option_runs(text).get(self.tool, ()):
+            first = subcommand(text, options_end)
+            if first is None:
+                continue
+            end = first.end()
+            if self.then:
+                rest = _rest_of_subcommand(text, end, self.tool, self.then)
+                if rest is None:
+                    continue
+                end = rest[0]
+            commands.append((start, end))
+        commands.sort()
+        if self.bare is not None:
+            more: list[tuple[int, int]] = []
+            for first in self.bare.finditer(text):
+                rest = _rest_of_subcommand(text, first.end(), self.tool, self.then)
+                # With nothing between its words the rule's own pattern has it.
+                if rest is not None and (rest[1] or self.carried is not None):
+                    more.append((first.start(), rest[0]))
+            if more:
+                commands = sorted(commands + more)
+        return commands
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        commands = self._commands(text)
+        if not commands:
+            return
+        breaks = _segment_breaks(text) if self.argument is not None else []
+        #: The argument last found, and the end of the segment last searched
+        #: to its end for nothing: a later command in the same segment has the
+        #: same argument after it, or none, without a second search.
+        found: re.Match[str] | None = None
+        barren_end = -1
+        for start, end in commands:
+            if self.argument is None:
+                yield _SpanMatch(start, end)
+                continue
+            if self.carried is not None:
+                before = self.carried.search(text, start, end)
+                if before is not None:
+                    yield _SpanMatch(start, end, before)
+                    continue
+            cut = bisect_left(breaks, end)
+            segment_end = breaks[cut] if cut < len(breaks) else len(text)
+            if segment_end == barren_end:
+                continue
+            if found is None or found.start() < end:
+                found = self.argument.search(text, end, segment_end)
+                if found is None:
+                    barren_end = segment_end
+                    continue
+            yield _SpanMatch(start, found.end(), found)
+
+
+# -- a rule's own flag written another way ------------------------------------
+#
+# Five rules spelled their flag one way, so ``chmod -Rv 777 /srv``, ``chmod
+# 777 -R /srv``, ``terraform apply -destroy -auto-approve``, ``git push origin
+# +main``, ``git push --mirror`` and ``git branch --delete --force release``
+# drew nothing (ledger row 426). Each of those rules keeps the pattern it had
+# and gains the other ways its tool documents for the same flag: a short flag
+# in a cluster, a long name, a flag after the argument, a refspec that forces
+# or deletes.
+#
+# A spelling is a command and what must stand after it in the same shell
+# segment, in any order: ``chmod`` with its recursive flag and the mode,
+# ``terraform apply`` with ``-destroy`` and ``-auto-approve``. Each is settled
+# by position and remembered, so many commands in one segment are read once,
+# and a cluster or a refspec is of bounded length. A command's pattern starts
+# with its name and checks what stands before the name after it
+# (``git(?<![\w-]git)``), so the scan for it can skip to the name.
+
+#: The end of a word: a blank, a quote, the backslash before a quote in a
+#: JSON string, or the end of the segment.
+_WORD_END = r"(?=[\s\"'\\]|$)"
+#: The start of a word, quoted or not.
+_WORD_START = r"(?<=[\s\"'])"
+
+#: chmod's recursive flag, by its long name or among its short options (``-c
+#: -f -v -R``). The capital is kept here: ``-r`` takes the read bit away.
+_CHMOD_RECURSIVE = (
+    _WORD_START + r"(?:--recursive\b|-(?-i:[cfvR]{0,6}R[cfvR]{0,6})" + _WORD_END + r")"
+)
+#: Read, write and execute for everyone: 777, with or without a leading digit
+#: for the special bits, and the same in letters (``a+rwx``, ``ugo=rwx``).
+_CHMOD_WORLD = (
+    _WORD_START + r"(?:[0-7]?777|(?:a|ugo|uog|gou|guo|oug|ogu)[+=](?:rwx|rxw|wrx|wxr|xrw|xwr))"
+    + _WORD_END
+)
+# -- chmod: any mode that lets everyone write ----------------------------------
+#
+# ``chmod -R 666``, ``chmod -R o+w`` and ``chmod -R a+w`` leave a tree as
+# writable by every account as ``chmod -R 777`` does, and drew nothing (ledger
+# row 428). The mode is read for what chmod does with it. Run with GNU chmod
+# on a tree nobody else could write, under umask 022:
+#
+# * digits: the last one holds the write bit of others (``666``, ``776``,
+#   ``2``), alone or after ``=`` or ``+``; after ``-`` the bit is taken away;
+# * letters: clauses in a comma list, applied in turn, each naming whom it is
+#   for. ``a+w,o-w`` ends with nothing given to others and ``o-w,o+w`` with
+#   it given. A clause that names nobody (``+w``) goes by the umask, and an
+#   ordinary one keeps others out, so it is read as the owner's alone;
+# * ``o=u`` gives others what the owner has, and the owner of a tree someone
+#   runs chmod on can write to it. What the group has is not known until a
+#   clause of the same mode says (``g=u,o=g``).
+#
+# The mode is the first argument that is not an option: ``chmod -R 755
+# /srv/666`` names a file. With ``--reference`` there is no mode at all.
+
+_CHMOD_COMMAND_RE = re.compile(r"chmod(?<![\w-]chmod)(?=[ \t])", re.IGNORECASE)
+_CHMOD_RECURSIVE_RE = re.compile(_CHMOD_RECURSIVE, re.IGNORECASE)
+#: chmod's options, GNU's and BSD's, none of which takes a word after it.
+_CHMOD_OPTION_RE = re.compile(r"--[A-Za-z][A-Za-z-]*(?:=.*)?|-[RcfvhHLP]+")
+_CHMOD_DIGITS_RE = re.compile(r"([-+=]?)([0-7]{1,6})")
+_CHMOD_CLAUSE_RE = re.compile(r"([ugoa]*)((?:[-+=](?:[ugo]|[rwxXst]*))+)")
+_CHMOD_STEP_RE = re.compile(r"([-+=])([ugo]|[rwxXst]*)")
+_ARGUMENT_RE = re.compile(r"\S+")
+#: What a shell or a JSON string wraps a plain word in.
+_WRAPPING = "\"'\\"
+_WRAPPED_RE = re.compile(r"[\"'\\]")
+
+
+def _bare_word(word: str) -> str:
+    """*word* without the quotes, or the escaped quotes of a JSON string,
+    around it: its plain letters up to the next of them."""
+    return _WRAPPED_RE.split(word.lstrip(_WRAPPING), maxsplit=1)[0]
+
+
+def _chmod_lets_others_write(mode: str) -> bool:
+    """True where chmod, given *mode*, leaves others able to write."""
+    digits = _CHMOD_DIGITS_RE.fullmatch(mode)
+    if digits is not None:
+        bits = int(digits.group(2), 8)
+        return digits.group(1) != "-" and bits <= 0o7777 and bool(bits & 0o002)
+    #: Who can write once the clauses so far are applied; None is not known.
+    can: dict[str, bool | None] = {"u": True, "g": None, "o": None}
+    for clause in mode.split(","):
+        read = _CHMOD_CLAUSE_RE.fullmatch(clause)
+        if read is None:
+            return False
+        who = read.group(1)
+        # Nobody named: the umask decides, and an ordinary one lets the
+        # clause reach the owner's write bit and nobody else's.
+        targets = "ugo" if "a" in who else who or "u"
+        for operator, permissions in _CHMOD_STEP_RE.findall(read.group(2)):
+            gives = can[permissions] if permissions in can else "w" in permissions
+            for target in targets:
+                if operator == "=":
+                    can[target] = gives
+                elif gives:
+                    can[target] = operator == "+"
+    return can["o"] is True
+
+
+class _ChmodLetsOthersWrite(_Finder):
+    """``chmod``, recursive, with a mode that leaves others able to write. The
+    hit runs from the command to the mode or the flag, whichever is later."""
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        commands = [m.span() for m in _CHMOD_COMMAND_RE.finditer(text)]
+        if not commands:
+            return
+        breaks = _segment_breaks(text)
+        #: Where the mode ends, by the word a reading passed on its way to
+        #: it: a command that stands among another's options reads no word
+        #: twice.
+        read: dict[int, int | None] = {}
+        #: The flag last found, and the end of the segment last searched to
+        #: its end for none: a later command of that segment has the same.
+        flag: re.Match[str] | None = None
+        barren_end = -1
+        for start, end in commands:
+            cut = bisect_left(breaks, end)
+            segment_end = breaks[cut] if cut < len(breaks) else len(text)
+            if segment_end == barren_end:
+                continue
+            mode_end = self._mode_end(text, end, segment_end, read)
+            if mode_end is None:
+                continue
+            if flag is None or flag.start() < end or flag.end() > segment_end:
+                flag = _CHMOD_RECURSIVE_RE.search(text, end, segment_end)
+                if flag is None:
+                    barren_end = segment_end
+                    continue
+            yield _SpanMatch(start, max(mode_end, flag.end()))
+
+    @staticmethod
+    def _mode_end(text: str, at: int, stop: int, read: dict[int, int | None]) -> int | None:
+        """Where the command's mode ends, if it lets others write."""
+        passed: list[int] = []
+        found: int | None = None
+        only_arguments = False
+        for argument in _ARGUMENT_RE.finditer(text, at, stop):
+            if not only_arguments and argument.start() in read:
+                found = read[argument.start()]
+                break
+            word = _bare_word(argument.group())
+            if not only_arguments:
+                passed.append(argument.start())
+                if word == "--":
+                    only_arguments = True
+                    continue
+                if word.startswith("--reference"):
+                    break
+                if not word or _CHMOD_OPTION_RE.fullmatch(word):
+                    continue
+            elif not word:
+                continue
+            if _chmod_lets_others_write(word):
+                found = argument.end()
+            break
+        for position in passed:
+            read[position] = found
+        return found
+
+#: git push's short options that take no value, as a cluster holds them.
+_PUSH_SHORT = r"[ufnvqd46]{0,6}"
+#: git branch's, those that go with a delete.
+_BRANCH_SHORT = r"[rafqv]{0,6}"
+#: ``git push`` forced without ``--force``: ``-f`` among other short options
+#: (``-fu``), ``--mirror``, which forces every ref and deletes what the remote
+#: has more, and a refspec that starts with ``+``. The refspec starts with a
+#: letter or names a destination, so a ``+1`` in a comment is none.
+_PUSH_FORCED = (
+    _WORD_START + r"(?:--mirror\b|-" + _PUSH_SHORT + r"f" + _PUSH_SHORT + _WORD_END
+    + r"|\+(?:[a-z_][^\s\"'\\;|&]{0,200}|\w[^\s\"'\\;|&:]{0,200}:[^\s\"'\\;|&]{0,200})"
+    + _WORD_END + r")"
+)
+#: ``git push`` deleting a remote branch without ``--delete``: ``-d``, and a
+#: refspec with nothing before its colon (``:release``).
+_PUSH_DELETES = (
+    _WORD_START + r"(?:-" + _PUSH_SHORT + r"d" + _PUSH_SHORT + r"|:[a-z_][\w./-]{0,200})" + _WORD_END
+)
+#: ``git branch -D`` other than right after ``branch``, alone or in a cluster
+#: (``-rD``), and ``-d`` with ``-f`` in one cluster (``-df``).
+_BRANCH_FORCED_DELETE = (
+    _WORD_START + r"-(?:(?-i:[rafqvdD]{0,6}D[rafqvdD]{0,6})|" + _BRANCH_SHORT
+    + r"(?:d" + _BRANCH_SHORT + r"f|f" + _BRANCH_SHORT + r"d)" + _BRANCH_SHORT + r")" + _WORD_END
+)
+#: ``git branch --delete --force``, each by its long or its short name.
+_BRANCH_DELETE = (
+    _WORD_START + r"(?:--delete\b|-" + _BRANCH_SHORT + r"d" + _BRANCH_SHORT + _WORD_END + r")")
+_BRANCH_FORCE = (
+    _WORD_START + r"(?:--force\b|-" + _BRANCH_SHORT + r"f" + _BRANCH_SHORT + _WORD_END + r")")
+
+
+class _Spelling(_Finder):
+    """A command and, after it in the same shell segment and in any order,
+    every one of *needs*. With *tool* and *subcommand*, the command is also
+    read with the tool's options before its subcommand. The hit runs from the
+    command to the end of the last of its needs."""
+
+    def __init__(self, command: str, *needs: str, tool: str | None = None,
+                 subcommand: str | None = None) -> None:
+        self.command = re.compile(command, re.IGNORECASE)
+        self.needs = tuple(re.compile(need, re.IGNORECASE) for need in needs)
+        self.with_options = (
+            _OptionsThen(tool, subcommand) if tool is not None and subcommand is not None else None)
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        commands = [m.span() for m in self.command.finditer(text)]
+        if self.with_options is not None:
+            more = [m.span() for m in self.with_options.finditer(text)]
+            if more:
+                commands = sorted(commands + more)
+        if not commands:
+            return
+        breaks = _segment_breaks(text)
+        #: What each need last found, and the end of the segment last searched
+        #: to its end for nothing: a later command in the same segment has the
+        #: same word after it, or none, without a second search.
+        found: list[re.Match[str] | None] = [None] * len(self.needs)
+        barren_end = -1
+        for start, end in commands:
+            cut = bisect_left(breaks, end)
+            segment_end = breaks[cut] if cut < len(breaks) else len(text)
+            if segment_end == barren_end:
+                continue
+            last: re.Match[str] | None = None
+            for at, need in enumerate(self.needs):
+                hit = found[at]
+                if hit is None or hit.start() < end:
+                    hit = found[at] = need.search(text, end, segment_end)
+                    if hit is None:
+                        barren_end = segment_end
+                        break
+                if last is None or hit.end() > last.end():
+                    last = hit
+            else:
+                if last is not None:
+                    yield _SpanMatch(start, last.end(), last)
+
+
+class _OptionBefore(_Finder):
+    """A tool's name, its options with *option* among them, then *subcommand*:
+    a flag of the subcommand written before it (``kubectl --all=true delete
+    pods``). kubectl refuses such a flag without ``=``; it is read for what it
+    asks all the same."""
+
+    def __init__(self, tool: str, option: str, subcommand: str) -> None:
+        self.tool = tool
+        self.option = re.compile(option, re.IGNORECASE)
+        self.subcommand = re.compile(_BLANKS + subcommand, re.IGNORECASE)
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        for start, options_end in _option_runs(text).get(self.tool, ()):
+            command = self.subcommand.match(text, options_end)
+            if command is not None and self.option.search(text, start, options_end):
+                yield _SpanMatch(start, command.end(), command)
+
+
+# -- a flag is a word of its own ----------------------------------------------
+#
+# Three rules read a flag wherever its letters stood (ledger row 427). ``git
+# push --force-with-lease --force-if-includes origin main`` and ``git push
+# origin feature-f`` were forced pushes; ``kubectl delete pod web-1
+# --all-namespaces``, ``kubectl delete pod install-all`` and ``kubectl delete
+# pods --all --dry-run=client`` deleted everything; ``git branch -d merged``,
+# which git refuses for an unmerged branch, was ``git branch -D``. A critical
+# finding stops the agent, so a rule that fires on a careful command teaches
+# its operator to switch it off.
+#
+# A flag is now a word of its own: not the end of a name (``feature-f``) and
+# not the start of a longer flag (``--force-if-includes``, ``--all-namespaces``).
+# kubectl's ``-A`` is ``--all-namespaces`` by its short name, a scope and not a
+# selection, so it is no longer read as ``--all``; ``--all`` beside it still
+# is. The word ``all`` is an argument of its own or one of a comma list, not a
+# part of a name, a path or a label's value. ``--all=false`` asks for nothing.
+#
+# Only what is plainly a longer word is let go. A flag after a variable
+# (``$u--force``, where the shell ends the name at the hyphen) is still the
+# flag, and so is ``--all`` with any value that is not a plain no.
+
+#: Not the end of a longer word: nothing of a word before it, or a variable,
+#: whose name the hyphen ends.
+_FLAG_START = r"(?:(?<![\w-])|\$\w*)"
+#: Not the start of a longer word.
+_FLAG_END = r"(?![\w-])"
+#: ``git push --force`` and ``-f``. A cluster (``-fu``), ``--mirror`` and a
+#: ``+`` refspec are ``_PUSH_FORCED``.
+_PUSH_FORCE_FLAG = _FLAG_START + r"(?:--force|-f)" + _FLAG_END
+#: Not switched off in so many words: Go's flag packages, which kubectl,
+#: terraform and docker parse with, read ``false``, ``f`` and ``0`` as no.
+#: Any other value leaves the flag on or is refused by the tool.
+_NOT_OFF = r"(?!=[\"'\\]*(?:false|f|0)(?!\w))"
+#: kubectl's ``--all`` unless it is switched off, and not ``--all-namespaces``.
+_KUBECTL_ALL_ON = r"--all" + _FLAG_END + _NOT_OFF
+_KUBECTL_ALL_FLAG = _FLAG_START + _KUBECTL_ALL_ON
+#: That flag, or the resource type ``all``: a word of its own or one of a
+#: comma list (``all,pvc``), not part of a name, a path or a value
+#: (``install-all``, ``all.yaml``, ``tier=all``, ``$all``).
+_KUBECTL_ALL = (
+    r"(?:(?<![\w.=/:@+%~${-])all(?![\w.=/:@+%~}-])|" + _KUBECTL_ALL_FLAG + r")"
+)
+
+# Four more rules read their flag the same loose way (ledger row 431), and
+# are read like the three above:
+#
+# * ``git clean some-file`` held ``-f`` for git.clean_force, which git
+#   refuses to run without the flag. The flag is ``--force``, an abbreviation
+#   of it, or ``f`` among short options.
+# * ``docker image prune --filter until=24h`` held ``-f`` for
+#   docker.system_prune_volumes at the start of ``--filter``, and asks before
+#   it removes anything. ``--force=false`` asks as well; in a cluster
+#   (``-fa=false``) the ``=false`` switches only the last letter off, so a
+#   cluster is always read as on.
+# * ``terraform destroy -auto-approve=false`` asks. The last one said wins,
+#   and the search finds one that is on wherever it stands.
+#
+# What each tool does was run, not read: see
+# ``tests/test_a_careful_command_is_left_alone.py``.
+
+#: git clean's force: ``--force``, which git also takes cut short, or ``f``
+#: among its short options.
+_CLEAN_FORCE_FLAG = _FLAG_START + r"(?:--f(?:o(?:r(?:ce?)?)?)?|-[a-z]*f[a-z]*)" + _FLAG_END
+#: docker prune's ``--all``, ``--volumes`` and ``--force`` and their short
+#: names, alone unless switched off, or in a cluster.
+_DOCKER_PRUNE_FLAG = (
+    _FLAG_START + r"(?:(?:--all|--volumes|--force|-[af])" + _FLAG_END + _NOT_OFF
+    + r"|-[af]{2,4}" + _FLAG_END + r")"
+)
+#: terraform's ``-auto-approve`` and ``-destroy``, with one hyphen or two,
+#: unless switched off.
+_TERRAFORM_AUTO_APPROVE = _FLAG_START + r"--?auto-approve" + _FLAG_END + _NOT_OFF
+_TERRAFORM_DESTROY = r"--?destroy" + _FLAG_END + _NOT_OFF
+
+# -- a dry run deletes nothing -------------------------------------------------
+#
+# ``kubectl delete pods --all --dry-run=client`` sends nothing, and
+# ``--dry-run=server`` persists nothing. The rule leaves such a command alone,
+# but only where the dry run is plain to read, because the same words can
+# stand in a command that deletes for real: kubectl takes the last
+# ``--dry-run`` it is given, reads ``--dry_run`` as the same flag, takes the
+# word after an option that wants a value as that value, and reads nothing
+# after ``--`` as a flag; a shell can put the words inside a quoted value or
+# take them from a variable. So a hit is spared only when
+#
+# * from the command to the end of its shell segment every character is a
+#   plain one: no quote, variable, substitution, escape, glob, redirection or
+#   comment;
+# * nothing before the command says otherwise either: a quote or a
+#   substitution opened earlier can make the whole command, with the ``;``
+#   that seems to end it, one argument of a delete that is not a dry run,
+#   and a word before it in its own segment can be a command that runs it
+#   with more arguments than are written (``xargs``), so the command begins
+#   its segment;
+# * what the command prints goes to no other command: a dry run piped into
+#   ``xargs kubectl delete`` deletes what it names;
+# * the dry run is said once in that stretch, in the tool's own spelling;
+# * the word before it is not an option that could take it as a value; and
+# * no ``--`` stands between the command and it.
+#
+# Anything else is read as before, so a dry run written with a quoted
+# selector or a variable is still a finding. The check costs one scan of the
+# text and a lookup for each hit.
+#
+# What ends a command depends on what the text is, which only the caller
+# knows (``reading``):
+#
+# * ``READ_AS_TEXT``, the default: a shell text. The command begins its
+#   segment and ends with it or with the text, and the text before it holds
+#   nothing but plain words and the ends of earlier commands.
+# * ``READ_AS_SENT_JSON``: a JSON document as sent, every string of which the
+#   caller also screens decoded and on its own. A command also ends at the
+#   quote or escape that ends the plain stretch it stands in, and what stands
+#   before it is not asked about: the screen of that string decoded, a text
+#   from its first character, has the say on both.
+# * ``READ_AS_ARGUMENTS``: an argument list joined with blanks, one word to
+#   an argument. No shell reads it, so ``;`` is an argument like any other:
+#   the whole text is plain words, and the command begins and ends it.
+# * ``READ_WORDS_UNSURE``, and any value not known here: the words are not
+#   the tool's arguments one for one (an argument holds a blank), so nothing
+#   is spared.
+
+READ_AS_TEXT = "text"
+READ_AS_SENT_JSON = "sent_json"
+READ_AS_ARGUMENTS = "arguments"
+READ_WORDS_UNSURE = "unsure"
+
+
+# -- an answer on standard input ------------------------------------------------
+#
+# ``docker system prune`` and ``terraform destroy`` ask before they act, and
+# the two rules looked for the flag that stops the tool asking. Both tools
+# read the answer from standard input (ledger row 435): run for real, ``echo
+# yes | terraform destroy``, ``terraform destroy <<< yes`` and ``docker system
+# prune < answers`` act, and drew nothing. A command given its answer is the
+# command with the flag, and is found under the same rule.
+#
+# An answer is a pipe into the command, or into the group or the compound
+# command it stands in (``echo yes | (cd infra && terraform destroy)``; see
+# "the groups and compound commands of a text" below), a here-string, a
+# here-document, or input taken from a file. Input from ``/dev/null`` is
+# none, and neither is an input that is closed (``<&-``). What the answer says
+# is not read: the other side of a pipe is a command and a file's contents
+# are not in the text, so ``echo no | terraform destroy`` is a finding too.
+#
+# A row of a table in a document has pipes around a command and is no
+# pipeline: a line that starts with ``|`` is read as one only after a
+# continued line (``_a_table_row``). A JSON document as sent is not asked at
+# all, since every string of it is screened decoded, as a text from its first
+# character.
+
+#: How far from its pipe a group that does not close is read, and how far
+#: before a pipe the start of its line is looked for.
+_ANSWER_REACH = 240
+_LINE_REACH = 2000
+#: Input given to a command: a here-string, a here-document or a file, the
+#: operator a word of its own. Not ``/dev/null``, not a descriptor copied or
+#: closed (``<&0``, ``<&-``), and not a word in angle brackets, which is a
+#: placeholder in a document.
+_STDIN_FED_RE = re.compile(
+    r"(?<![^\s\"'])0?(?:<<<|<<-?|<(?![<>&(]))[ \t]*(?!/dev/null(?![\w./-]))"
+    r"(?:<\(|\$\(|`|\\?[\"']|[^\s<>|;&()\"'\\`]{1,200}(?=[\s;|&)\"'\\]|$))"
+)
+# -- the groups and compound commands of a text ---------------------------------
+#
+# Bash hands the input of a group or a compound command to every command in
+# it, so ``yes yes | if true; then terraform destroy; fi`` destroys, and so
+# does ``{ terraform destroy; } <<< yes`` (ledger row 436). Row 435 read a
+# pipe into one group. The text is now read once for where its groups and
+# compound commands open and close: ``( )``, ``{ }``, ``if`` to ``fi``,
+# ``while``, ``until``, ``for`` and ``select`` to ``done``, ``case`` to
+# ``esac``. One that is piped into, or given input in the segment it closes
+# in, gives that input to what stands inside it.
+#
+# A word opens or closes one where a shell would read it as a command: after
+# ``;``, ``&``, ``|``, a line break, an opening bracket, ``then``, ``do`` or
+# ``else``, and, to open one, after a quote, which is where the text of
+# another shell starts (``bash -c "..."``). ``echo done`` closes nothing.
+# Quotes are not followed, so a bracket in a string is read as a bracket.
+# Something that closes with nothing of its kind open is passed over; with
+# one of its kind open further out, it closes that and what was opened since.
+#
+# One that closes is read however long it is. One still open where it is
+# left is a guess at a shell's text, and is read as far as row 435 read it:
+# ``_ANSWER_REACH`` characters from its pipe.
+
+_STRUCTURE_RE = re.compile(
+    r"(?P<pipe>(?<!\|)\|&?(?!\|))"
+    r"|(?P<newline>\n)"
+    r"|(?P<sep>\|\||(?<![<>])&&?(?!>)|;;?)"
+    r"|(?P<quote>\\?[\"'])"
+    r"|(?P<open>[$<>]?\()"
+    r"|(?P<close>\))"
+    r"|(?P<brace>\{(?=\s))"
+    r"|(?P<unbrace>\})"
+    r"|(?P<word>(?<![\w$./-])(?:if|while|until|for|select|case|then|do|else|elif|fi|done|esac)"
+    r"(?![\w./=-]))"
+)
+_OPENS = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "select": "loop",
+          "case": "case"}
+_CLOSES = {"fi": "if", "done": "loop", "esac": "case"}
+#: A function's name, its ``()`` unless it is written with ``function``, and
+#: the blanks before its body: ``f() {``, ``function f {``, ``f () (``.
+_FUNCTION_RE = re.compile(
+    r"(?<![\w$./-])(?:function[ \t]+(?P<named>[A-Za-z_][\w.:-]{0,60})(?:[ \t]*\(\))?"
+    r"|(?P<name>[A-Za-z_][\w.:-]{0,60})[ \t]*\(\))[ \t\n]{0,40}(?=[{(])"
+)
+#: What is known of the text last asked about, by what was asked. Read and
+#: replaced whole, as ``_segment_breaks_cache`` is; what is added to it is
+#: added for that text.
+_shell_text_cache: tuple[str, dict] = ("", {})
+
+
+def _known_of(text: str) -> dict:
+    global _shell_text_cache
+    cached_text, known = _shell_text_cache
+    if cached_text is not text:
+        known = {}
+        _shell_text_cache = (text, known)
+    return known
+
+
+def _stdin_given(text: str) -> tuple[list[int], list[int]]:
+    """Where *text* gives input to a command, in order, and where each of
+    those ends."""
+    known = _known_of(text)
+    given = known.get("given")
+    if given is None:
+        fed: list[int] = []
+        fed_ends: list[int] = []
+        for m in _STDIN_FED_RE.finditer(text):
+            fed.append(m.start())
+            fed_ends.append(m.end())
+        given = known["given"] = (fed, fed_ends)
+    return given
+
+
+def _a_table_row(text: str, pipe: int) -> bool:
+    """Whether the pipe at *pipe* stands in a row of a table, and is no
+    pipeline: its line starts with a pipe and the line before is not
+    continued. In a JSON document given as a text a row starts after an
+    escaped line break that the row before it ends at, or with the string it
+    is the first row of."""
+    floor = max(0, pipe - _LINE_REACH)
+    line = text.rfind("\n", floor, pipe) + 1
+    if not line and floor:
+        return False
+    if text[line:pipe + 1].lstrip(" \t").startswith("|"):
+        return not (line >= 2 and text[line - 2] == "\\")
+    at = pipe
+    for _ in range(4):
+        at = text.rfind("\\n", line, at)
+        if at < 0:
+            break
+        backslashes = 1
+        while backslashes < 4 and at - backslashes >= line and text[at - backslashes] == "\\":
+            backslashes += 1
+        if backslashes % 2:
+            # An escaped line break; after two more backslashes, a continued
+            # line, and what follows is a pipeline.
+            before = text[line:at - backslashes + 1].rstrip(" \t")
+            if before.endswith("\\r"):
+                before = before[:-2].rstrip(" \t")
+            return (backslashes == 1 and before.endswith("|")
+                    and text[at + 2:pipe + 1].lstrip(" \t").startswith("|"))
+        at -= backslashes - 1
+    quote = text.rfind('"', line, pipe)
+    if quote < 0 or not text[quote + 1:pipe + 1].lstrip(" \t").startswith("|"):
+        return False
+    before = text[line:quote].rstrip(" \t")
+    if before.endswith("\\"):
+        before = before[:-1].rstrip(" \t")
+    return before.endswith((":", "[", ","))
+
+
+def _merged(spans: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
+    starts: list[int] = []
+    ends: list[int] = []
+    for opened, closed in sorted(spans):
+        if ends and opened <= ends[-1]:
+            ends[-1] = max(ends[-1], closed)
+        else:
+            starts.append(opened)
+            ends.append(closed)
+    return starts, ends
+
+
+def _structure(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]],
+                                   list[tuple[int, int, str]]]:
+    """The groups and compound commands of *text*: the stretches inside one
+    that is given its standard input, the subshells, and the bodies of the
+    functions with the name of each, every list as it was met."""
+    known = _known_of(text)
+    structure = known.get("structure")
+    if structure is not None:
+        return structure
+    fed = _stdin_given(text)[0]
+    breaks = _segment_breaks(text)
+    spans: list[tuple[int, int]] = []
+    subshells: list[tuple[int, int]] = []
+    bodies: list[tuple[int, int, str]] = []
+    #: Where the body of a function opens, and the function's name.
+    body_at = {m.end(): m.group("named") or m.group("name")
+               for m in _FUNCTION_RE.finditer(text)} if "(" in text or "function" in text else {}
+    #: What is open: its kind, where it opened, the pipe into it or -1, and
+    #: the name of the function it is the body of.
+    stack: list[tuple[str, int, int, str | None]] = []
+    open_kinds: dict[str, int] = {}
+    #: Where a command may start, and what stands before that place: a pipe,
+    #: a quote, or anything else that ends a command.
+    fresh_at, fresh, pipe_at = _BLANKS_RE.match(text).end(), "sep", -1
+
+    def left_open(top: str, opened: int, pipe: int, name: str | None, until: int) -> None:
+        if pipe >= 0 and not _a_table_row(text, pipe):
+            spans.append((opened, min(until, pipe + _ANSWER_REACH + 1)))
+        if top == "(":
+            subshells.append((opened, until))
+        if name is not None:
+            bodies.append((opened, min(until, opened + _ANSWER_REACH + 1), name))
+
+    def close(kind: str, closer_start: int, closer_end: int) -> None:
+        if not open_kinds.get(kind):
+            return
+        while True:
+            top, opened, pipe, name = stack.pop()
+            open_kinds[top] -= 1
+            if top == kind:
+                break
+            left_open(top, opened, pipe, name, closer_start)
+        if top == "(":
+            subshells.append((opened, closer_end))
+        if name is not None:
+            bodies.append((opened, closer_end, name))
+        after = bisect_left(breaks, closer_end)
+        segment_end = breaks[after] if after < len(breaks) else len(text)
+        given = bisect_left(fed, closer_end)
+        if (given < len(fed) and fed[given] < segment_end) or (
+                pipe >= 0 and not _a_table_row(text, pipe)):
+            spans.append((opened, closer_end))
+
+    for token in _STRUCTURE_RE.finditer(text):
+        kind = token.lastgroup
+        start = token.start()
+        leads = start == fresh_at
+        if kind == "pipe":
+            fresh, pipe_at = "pipe", start
+        elif kind == "newline":
+            # A pipe may end its line: the command is on the next one.
+            if not (leads and fresh == "pipe"):
+                fresh = "sep"
+        elif kind == "sep":
+            fresh = "sep"
+        elif kind == "quote":
+            fresh = "quote"
+        elif kind == "open":
+            piped = leads and fresh == "pipe" and token.group() == "("
+            stack.append(("(", start, pipe_at if piped else -1, body_at.get(start)))
+            open_kinds["("] = open_kinds.get("(", 0) + 1
+            fresh = "sep"
+        elif kind == "close":
+            if not (stack and stack[-1][0] == "case"):
+                close("(", start, token.end())
+                continue
+            # In a ``case``, the bracket that ends a pattern: a command follows.
+            fresh = "sep"
+        elif kind == "brace":
+            name = body_at.get(start)
+            if not leads and name is None:
+                continue
+            stack.append(("{", start, pipe_at if leads and fresh == "pipe" else -1, name))
+            open_kinds["{"] = open_kinds.get("{", 0) + 1
+            fresh = "sep"
+        elif kind == "unbrace":
+            if leads and fresh == "sep":
+                close("{", start, token.end())
+            continue
+        else:
+            word = token.group()
+            if not leads:
+                continue
+            if word in _OPENS:
+                if not text[token.end():token.end() + 1].isspace():
+                    continue
+                stack.append((_OPENS[word], start, pipe_at if fresh == "pipe" else -1, None))
+                open_kinds[_OPENS[word]] = open_kinds.get(_OPENS[word], 0) + 1
+            elif word in _CLOSES:
+                if fresh == "sep":
+                    close(_CLOSES[word], start, token.end())
+                continue
+            fresh = "sep"
+        fresh_at = _BLANKS_RE.match(text, token.end()).end()
+    for top, opened, pipe, name in stack:
+        left_open(top, opened, pipe, name, len(text))
+    bodies.sort()
+    structure = known["structure"] = (spans, subshells, bodies)
+    return structure
+
+
+def _fed_groups(text: str) -> tuple[list[int], list[int]]:
+    """Where *text* is inside a group or a compound command that is given
+    its standard input, or inside the body of a function that is called
+    with it: the starts and the ends of those stretches, in order and
+    apart."""
+    known = _known_of(text)
+    groups = known.get("fed")
+    if groups is None:
+        spans, _, bodies = _structure(text)
+        if bodies:
+            called = _functions_called(text, "fed", lambda start, end: _fed_where_it_stands(
+                text, start, end, *_fed_base(text)))
+            spans = spans + [(opened, closed) for opened, closed, name in bodies
+                             if name in called]
+        groups = known["fed"] = _merged(spans)
+    return groups
+
+
+def _fed_base(text: str) -> tuple[list[int], list[int]]:
+    """``_fed_groups`` before any function is followed."""
+    known = _known_of(text)
+    groups = known.get("fed_base")
+    if groups is None:
+        groups = known["fed_base"] = _merged(_structure(text)[0])
+    return groups
+
+
+def _pipe_into(text: str, breaks: list[int], cut: int) -> int:
+    """Where the pipe stands that feeds the command whose segment starts
+    after ``breaks[cut - 1]``, or -1."""
+    at = cut - 1
+    # A pipe may end its line: the command is on the next one.
+    while at > 0 and text[breaks[at]] == "\n" and not text[breaks[at - 1] + 1:breaks[at]].strip():
+        at -= 1
+    if at >= 0:
+        stop = breaks[at]
+        if text[stop] == "&" and stop and text[stop - 1] == "|":
+            # ``|&`` pipes what the command before it writes, errors too.
+            stop -= 1
+        if text[stop] == "|" and (stop == 0 or text[stop - 1] != "|"):
+            return stop
+    return -1
+
+
+def _given_an_answer(text: str, start: int, end: int) -> bool:
+    """Whether the command from *start* to *end* is given its standard input."""
+    return _fed_where_it_stands(text, start, end, *_fed_groups(text))
+
+
+def _fed_where_it_stands(text: str, start: int, end: int,
+                         starts: list[int], ends: list[int]) -> bool:
+    """``_given_an_answer`` with the fed groups handed in: *starts* and
+    *ends*."""
+    fed, fed_ends = _stdin_given(text)
+    breaks = _segment_breaks(text)
+    cut = bisect_left(breaks, start)
+    segment_start = breaks[cut - 1] + 1 if cut else 0
+    after = bisect_left(breaks, end)
+    segment_end = breaks[after] if after < len(breaks) else len(text)
+    # Input in the command's own segment is the command's where it follows
+    # the command's name, leads the segment or stands right before the name.
+    # A ``<`` earlier in a sentence is none (ledger row 436).
+    given = bisect_left(fed, start)
+    if given < len(fed) and fed[given] < segment_end:
+        return True
+    first = bisect_left(fed, segment_start)
+    if first < given and (not text[segment_start:fed[first]].strip()
+                          or not text[fed_ends[given - 1]:start].strip()):
+        return True
+    pipe = _pipe_into(text, breaks, cut)
+    if pipe >= 0 and not _a_table_row(text, pipe):
+        return True
+    inside = bisect_right(starts, start) - 1
+    if inside >= 0 and start < ends[inside]:
+        return True
+    return "exec" in text and _shell_at(text, start)[0]
+
+
+class _Answered(_Finder):
+    """A command that asks before it acts, given its answer on standard
+    input. *commands* find the command, with no flag of its."""
+
+    def __init__(self, *commands: re.Pattern[str] | _Finder) -> None:
+        self._commands = commands
+
+    def finditer(self, text: str, *, reading: str = READ_AS_TEXT) -> Iterator[_SpanMatch]:
+        if reading == READ_AS_SENT_JSON:
+            return
+        for command in self._commands:
+            for hit in command.finditer(text):
+                if _given_an_answer(text, hit.start(), hit.end()):
+                    yield _SpanMatch(hit.start(), hit.end())
+
+
+# -- what the text says before the command ---------------------------------------
+#
+# The flag that stops a tool asking, and the answer it is given, are read
+# where the command gives them. A text can give either before the command is
+# written (ledger row 436), and run for real each of these acts:
+#
+# * ``TF_CLI_ARGS_destroy=-auto-approve terraform destroy``: Terraform takes
+#   arguments from ``TF_CLI_ARGS`` and ``TF_CLI_ARGS_<subcommand>``, set for
+#   the one command or exported on an earlier line.
+# * ``exec < answers`` on an earlier line: the input of every command after
+#   it.
+# * ``f() { terraform destroy; }; yes yes | f``: a function's body is given
+#   what its call is given.
+# * ``git config clean.requireForce false`` on an earlier line: ``git
+#   clean`` then needs no ``-f``.
+#
+# The text is read once, in order, for what it leaves the shell with at each
+# place (``_shell_marks``): whether standard input was set for the whole
+# shell, what the three Terraform variables hold and whether each is
+# exported, and whether git was told that a clean needs no force. A subshell
+# takes what it set with it when it closes, as bash does, but for what git
+# wrote to its configuration file. The last word wins: a variable unset or
+# exported empty, input set back to ``/dev/null``, the setting written as
+# true or removed.
+#
+# A command in the body of a function runs where the function is called, so
+# each of these also holds for it where it holds at a call, or at the call
+# of a function the call stands in (``_functions_called``).
+#
+# What is read is the text being screened and no more: not what an earlier
+# call set, a file on disk holds, or the deployment's own environment. What
+# decides whether a line runs is not evaluated either, so an ``export`` in a
+# branch not taken is read as made.
+
+#: The value of an assignment: one shell word, each quoted part of it short.
+_SHELL_VALUE = (
+    r"(?:[^\s;|&<>()'\"\\`$]|'[^']{0,400}'|\"(?:[^\"\\]|\\.){0,400}\"|\\."
+    r"|\$(?:\{\w{1,80}\}|\w{1,80}(?!\w)))*"
+)
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=" + _SHELL_VALUE + r"(?=[ \t]|$)")
+#: How far a run of assignments is read, and how many of them.
+_ASSIGNMENTS_REACH = 400
+_MAX_ASSIGNMENTS = 16
+#: The word a command starts with, after what a shell reads before it, and
+#: the options that follow the word.
+_SEGMENT_HEAD_RE = re.compile(
+    r"(?:[ \t]*(?:(?:then|do|else|elif|if|while|until|time)(?=\s)|[{(!]))*[ \t]*"
+    r"(?P<word>[A-Za-z_][\w.:+-]*)?(?P<options>(?:[ \t]+[-+][A-Za-z]+)*)"
+)
+#: The commands of a shell that set a variable, export it or take it away.
+_SHELL_SETS = frozenset(("export", "declare", "typeset", "unset", "readonly", "local"))
+#: Terraform's arguments in the environment, for every subcommand or for one
+#: of the two the rule reads.
+_TF_ARGS_RE = re.compile(
+    r"(?<![\w$.{/-])TF_CLI_ARGS(?:_(?P<sub>destroy|apply))?(?![\w-])"
+    r"(?:=(?P<value>" + _SHELL_VALUE + r"))?"
+)
+_TF_ARGS_KEYS = {None: 0, "destroy": 1, "apply": 2}
+_TF_FLAG_RES = {
+    flag: re.compile(r"(?<![\w-])--?" + flag + _FLAG_END
+                     + r"(?P<off>=[\"'\\]*(?:false|f|0)(?!\w))?", re.IGNORECASE)
+    for flag in ("auto-approve", "destroy")
+}
+#: ``exec`` with redirections and no command: they are the shell's from then on.
+#: Each stretch is read one way, or a match that fails tries every mix of the
+#: ways: a ``-`` target is a name like any other, and ``<<`` is never followed
+#: by a ``-`` it leaves to the name.
+_EXEC_REDIRECTS_RE = re.compile(
+    r"(?<![\w$./-])exec(?:[ \t]+[0-9]*(?:<<<|<<-|<<(?!-)|[<>]&|>>|&>>?|>\||[<>])[ \t]*"
+    r"(?:[<>]\([^()\n]{0,200}\)|\\?[\"']?[^\s;|&()<>\"'\\]{1,200}\\?[\"']?))+"
+    r"[ \t]*(?=[;&|\n)]|$)"
+)
+#: Standard input closed or taken from nowhere.
+_STDIN_SHUT_RE = re.compile(r"(?<![^\s\"'])0?<(?:&-|[ \t]*/dev/null(?![\w./-]))")
+#: ``set -a``: every variable set after it is exported.
+_ALLEXPORT_RE = re.compile(
+    r"(?<![\w$./-])set[ \t]+(?P<sign>[-+])(?:[A-Za-z]*a[A-Za-z]*|o[ \t]+allexport)(?![\w-])"
+)
+#: ``git config`` with ``clean.requireForce`` as the name it is given. An
+#: option's value is never one of the subcommand words, which are read as
+#: words of their own: a word read either way would double the work of a
+#: match that fails.
+_CLEAN_WRITTEN_RE = re.compile(
+    r"(?<![\w./-])git(?:[ \t][^\n;|&]{0,120}?)?[ \t]config"
+    r"(?P<options>(?:[ \t]+(?:-[\w=./~:-]+|set|unset|get|list)"
+    r"(?:[ \t]+(?!-)(?!\\?[\"']?clean\.)(?!(?:set|unset|get|list)(?![\w./~:-]))"
+    r"[\w./~:-]+)?)*)"
+    r"[ \t]+\\?[\"']?clean\.requireForce\\?[\"']?(?![\w.-])"
+    r"(?:[ \t]+\\?[\"']?(?P<value>[\w-]{1,40}))?",
+    re.IGNORECASE,
+)
+_GIT_CONFIG_READS = frozenset((
+    "get", "list", "-l", "--list", "-e", "--edit", "--get", "--get-all", "--get-regexp",
+    "--get-urlmatch", "--get-color", "--get-colorbool", "--show-origin", "--show-scope",
+    "--name-only", "--blob",
+))
+_GIT_CONFIG_REMOVES = frozenset((
+    "unset", "--unset", "--unset-all", "--remove-section", "--rename-section",
+))
+#: A file git reads its configuration from, whatever the path to it.
+_GIT_OWN_CONFIG_RE = re.compile(r"(?:^|/)(?:\.git/config|\.gitconfig|git/config)$")
+
+#: The end of a sentence, or of a clause of one: between an assignment and a
+#: command it says the two are not one command line.
+_SENTENCE_RE = re.compile(r"[.,:!?](?=\s)")
+
+#: What the shell holds before the text says anything: no input of its own,
+#: nothing exported for all, the three variables unset, git not told.
+_SHELL_AT_START = (False, False, ((False, None),) * 3, False, False)
+
+
+def _after_assignments(text: str, at: int, end: int) -> int:
+    """Where the assignments to variables that start at *at* end, as far as
+    ``_MAX_ASSIGNMENTS`` of them, and the blanks after them."""
+    for _ in range(_MAX_ASSIGNMENTS):
+        at = _BLANKS_RE.match(text, at, end).end()
+        word = _ASSIGNMENT_RE.match(text, at, end)
+        if word is None:
+            break
+        at = word.end()
+    return at
+
+
+def _only_assignments(text: str, at: int, end: int) -> bool:
+    """Whether ``text[at:end]`` holds nothing but assignments to variables."""
+    return end - at <= _ASSIGNMENTS_REACH and _after_assignments(text, at, end) >= end
+
+
+def _segment_of(text: str, at: int) -> tuple[int, int]:
+    breaks = _segment_breaks(text)
+    cut = bisect_left(breaks, at)
+    return (breaks[cut - 1] + 1 if cut else 0,
+            breaks[cut] if cut < len(breaks) else len(text))
+
+
+def _exports(word: str | None, options: str) -> bool | None:
+    """Whether a command that starts with *word* and *options* exports the
+    variables it names (True), takes them out of the environment (False), or
+    does neither (None)."""
+    if word == "export":
+        return "n" not in "".join(o[1:] for o in options.split() if o[0] == "-")
+    if word in ("declare", "typeset"):
+        for option in options.split():
+            if "x" in option[1:]:
+                return option[0] == "-"
+    return None
+
+
+def _shell_marks(text: str) -> tuple[list[int], list[tuple], list[list[tuple[int, int, str]]]]:
+    """What *text* leaves the shell with: the places where that changes, what
+    it is from each of them on, and, for each of Terraform's three
+    variables, the assignments to it in order (start, end, value)."""
+    known = _known_of(text)
+    marks = known.get("marks")
+    if marks is not None:
+        return marks
+    #: (where, order, what, detail). A subshell closes before anything else
+    #: at its place, and opens after.
+    events: list[tuple[int, int, str, object]] = []
+    assigned: list[list[tuple[int, int, str]]] = [[], [], []]
+
+    def head_of(at: int) -> tuple[int, int, re.Match[str]]:
+        """The segment *at* stands in and the word it starts with, or the
+        word that the text of another shell starts with where one opens in
+        the segment before *at* (``bash -c '...'``)."""
+        segment_start, segment_end = _segment_of(text, at)
+        head = _SEGMENT_HEAD_RE.match(text, segment_start, segment_end)
+        if head.group("word") not in _SHELL_SETS and not _only_assignments(
+                text, head.end("options") if head.group("word") is None else head.start("word"),
+                at):
+            quote = max(text.rfind('"', segment_start, at), text.rfind("'", segment_start, at))
+            if quote >= 0:
+                head = _SEGMENT_HEAD_RE.match(text, quote + 1, segment_end)
+        return segment_start, segment_end, head
+
+    if "TF_CLI_ARGS" in text:
+        for m in _TF_ARGS_RE.finditer(text):
+            key = _TF_ARGS_KEYS[m.group("sub")]
+            value = m.group("value")
+            if value is not None:
+                assigned[key].append((m.start(), m.end(), value))
+            _, segment_end, head = head_of(m.start())
+            word = head.group("word")
+            exports = _exports(word, head.group("options"))
+            if exports is not None:
+                events.append((m.end(), 1, "export", (key, exports, value)))
+            elif word == "unset":
+                events.append((m.end(), 1, "unset", key))
+            elif value is not None and (
+                    word in ("readonly", "local", "declare", "typeset")
+                    or (word is not None
+                        and _only_assignments(text, head.start("word"), m.start())
+                        and _only_assignments(text, m.end(), segment_end))):
+                # Set, and exported if it already was.
+                events.append((m.end(), 1, "set", (key, value)))
+        if any(assigned) and "set" in text:
+            for m in _ALLEXPORT_RE.finditer(text):
+                events.append((m.end(), 1, "allexport", m.group("sign") == "-"))
+    if "exec" in text:
+        for m in _EXEC_REDIRECTS_RE.finditer(text):
+            if _STDIN_FED_RE.search(text, m.start(), m.end()):
+                events.append((m.end(), 1, "stdin", True))
+            elif _STDIN_SHUT_RE.search(text, m.start(), m.end()):
+                events.append((m.end(), 1, "stdin", False))
+    for m in _CLEAN_SETTING_RE.finditer(text):
+        if m.lastgroup == "in_env":
+            head = head_of(m.start())[2]
+            if _exports(head.group("word"), head.group("options")):
+                events.append((m.end(), 1, "git_env", True))
+    for m in _CLEAN_WRITTEN_RE.finditer(text):
+        options = m.group("options").split()
+        value = m.group("value")
+        if any(o in _GIT_CONFIG_REMOVES for o in options):
+            events.append((m.end(), 1, "git_file", False))
+            continue
+        if value is None or any(o in _GIT_CONFIG_READS for o in options):
+            continue
+        file = None
+        for at, option in enumerate(options):
+            if option in ("-f", "--file"):
+                file = options[at + 1] if at + 1 < len(options) else ""
+            elif option.startswith("--file="):
+                file = option[len("--file="):]
+        if file is None or _GIT_OWN_CONFIG_RE.search(file):
+            events.append((m.end(), 1, "git_file", value.lower() in _GIT_SAYS_NO))
+
+    points: list[int] = []
+    states: list[tuple] = []
+    if events:
+        for opened, closed in _structure(text)[1]:
+            if closed > opened + 2:
+                events.append((opened, 2, "open", None))
+                events.append((closed, 0, "close", None))
+        events.sort(key=lambda event: (event[0], event[1]))
+        stdin, allexport, held, git_env, git_file = _SHELL_AT_START
+        saved: list[tuple] = []
+        for where, _, what, detail in events:
+            if what == "open":
+                saved.append((stdin, allexport, held, git_env))
+                continue
+            if what == "close":
+                if not saved:
+                    continue
+                stdin, allexport, held, git_env = saved.pop()
+            elif what == "stdin":
+                stdin = detail
+            elif what == "allexport":
+                allexport = detail
+            elif what == "git_env":
+                git_env = detail
+            elif what == "git_file":
+                git_file = detail
+            else:
+                variables = list(held)
+                if what == "unset":
+                    variables[detail] = (False, None)
+                elif what == "set":
+                    key, value = detail
+                    variables[key] = (variables[key][0] or allexport, value)
+                else:
+                    key, exports, value = detail
+                    variables[key] = (exports, variables[key][1] if value is None else value)
+                held = tuple(variables)
+            points.append(where)
+            states.append((stdin, allexport, held, git_env, git_file))
+    marks = known["marks"] = (points, states, assigned)
+    return marks
+
+
+def _shell_at(text: str, at: int) -> tuple:
+    """What the shell holds at *at*: whether its standard input was set,
+    whether every variable is exported, Terraform's three variables (exported
+    or not, and the value), and whether git was told in its environment, or
+    in its file, that a clean needs no force."""
+    points, states, _ = _shell_marks(text)
+    mark = bisect_right(points, at) - 1
+    return states[mark] if mark >= 0 else _SHELL_AT_START
+
+
+def _functions_called(text: str, asked: str,
+                      holds: Callable[[int, int], bool]) -> Collection[str]:
+    """The functions of *text* that are called where *holds* says so of the
+    call (its start and end), or from the body of a function that is.
+    *asked* names the question, which is answered once for a text."""
+    known = _known_of(text)
+    called = known.get(("called", asked))
+    if called is not None:
+        return called
+    bodies = _structure(text)[2]
+    calls = known.get("calls")
+    if calls is None:
+        names = {name for _, _, name in bodies}
+        calls = []
+        start = 0
+        for stop in chain(_segment_breaks(text), (len(text),)):
+            # The word a segment starts with, or the first in the body of a
+            # function it starts with the name of.
+            for _ in range(3):
+                word = _SEGMENT_HEAD_RE.match(text, start, stop)
+                if word.group("word") is None:
+                    break
+                if text.startswith("=", word.end("word")):
+                    # Variables set for the one call stand before its name.
+                    start = _after_assignments(text, word.start("word"), stop)
+                    word = _SEGMENT_HEAD_RE.match(text, start, stop)
+                    if word.group("word") is None:
+                        break
+                defined = _FUNCTION_RE.match(text, word.start("word"))
+                if defined is None:
+                    if word.group("word") in names:
+                        calls.append((word.start("word"), word.end("word"), word.group("word")))
+                    break
+                start = defined.end()
+            start = stop + 1
+        known["calls"] = calls
+    #: The functions called in the body of each function.
+    inside: dict[str, list[str]] = {}
+    reached: list[str] = []
+    called = set()
+    for start, end, name in calls:
+        for caller in _bodies_around(bodies, start):
+            inside.setdefault(caller, []).append(name)
+        if name not in called and holds(start, end):
+            called.add(name)
+            reached.append(name)
+    while reached:
+        for name in inside.get(reached.pop(), ()):
+            if name not in called:
+                called.add(name)
+                reached.append(name)
+    known[("called", asked)] = called
+    return called
+
+
+def _bodies_around(bodies: list[tuple[int, int, str]], at: int) -> list[str]:
+    """The functions whose body *at* stands in, as far as four deep."""
+    names = []
+    last = bisect_right(bodies, (at, len(bodies), "")) - 1
+    for opened, closed, name in bodies[max(0, last - 3):last + 1]:
+        if opened <= at < closed:
+            names.append(name)
+    return names
+
+
+def _holds_where_it_runs(text: str, start: int, end: int, asked: str,
+                         holds: Callable[[int, int], bool]) -> bool:
+    """Whether *holds* says so where the command from *start* to *end*
+    stands, or where a function it stands in the body of is called."""
+    if holds(start, end):
+        return True
+    bodies = _structure(text)[2]
+    if not bodies:
+        return False
+    around = _bodies_around(bodies, start)
+    if not around:
+        return False
+    called = _functions_called(text, asked, holds)
+    return any(name in called for name in around)
+
+
+def _terraform_holds(text: str, at: int, key: int) -> tuple[bool, str | None]:
+    """What one of Terraform's three variables holds for a command that
+    starts at *at*, and whether the command sets it itself: an assignment
+    before it in its segment, or else what was exported before it."""
+    mentions = _shell_marks(text)[2][key]
+    last = bisect_left(mentions, (at,)) - 1
+    # Set for this command: in its segment, and with a command's words
+    # between, not a sentence's.
+    if (last >= 0 and mentions[last][0] >= _segment_of(text, at)[0]
+            and at - _ANSWER_REACH <= mentions[last][1] <= at
+            and not _SENTENCE_RE.search(text, mentions[last][1], at)):
+        return True, mentions[last][2]
+    exported, value = _shell_at(text, at)[2][key]
+    return False, value if exported else None
+
+
+def _terraform_told(text: str, start: int, end: int, subcommand: str, flag: str) -> bool:
+    """Whether Terraform's arguments in the environment hold *flag* for the
+    *subcommand* from *start* to *end*: in the variable for every subcommand
+    or in its own, where the command stands or where a function it stands in
+    is called. A variable the command sets itself is read there alone."""
+    flag_re = _TF_FLAG_RES[flag]
+
+    def says(value: str | None) -> bool:
+        said = None
+        for said in flag_re.finditer(value or ""):
+            pass
+        return said is not None and said.group("off") is None
+
+    for key in (0, _TF_ARGS_KEYS[subcommand]):
+        own, value = _terraform_holds(text, start, key)
+        if own:
+            if says(value):
+                return True
+        elif _holds_where_it_runs(
+                text, start, end, f"terraform {key} {flag}",
+                lambda at, _, key=key: says(_terraform_holds(text, at, key)[1])):
+            return True
+    return False
+
+
+class _ToldInTheEnvironment(_Finder):
+    """``terraform destroy`` where ``TF_CLI_ARGS`` or the subcommand's own
+    variable gives the flag that stops it asking, and ``terraform apply``
+    where they give that flag or ``-destroy`` and the command, or they, the
+    other."""
+
+    def __init__(self) -> None:
+        self._commands = (
+            ("destroy", ("auto-approve",),
+             (re.compile(r"\bterraform\s+destroy\b", re.IGNORECASE),
+              _OptionsThen("terraform", r"destroy\b"))),
+            ("apply", ("destroy", "auto-approve"),
+             (re.compile(r"terraform(?<![\w-]terraform)[ \t]+apply\b", re.IGNORECASE),
+              _OptionsThen("terraform", r"apply\b"))),
+        )
+        self._on_command = {
+            flag: re.compile(_WORD_START + r"--?" + flag + _FLAG_END + _NOT_OFF, re.IGNORECASE)
+            for flag in ("auto-approve", "destroy")}
+        self._off = re.compile(
+            r"(?<![\w-])--?(?:auto-approve|destroy)=[\"'\\]*(?:false|f|0)(?!\w)", re.IGNORECASE)
+
+    def finditer(self, text: str, *, reading: str = READ_AS_TEXT) -> Iterator[_SpanMatch]:
+        if reading == READ_AS_SENT_JSON or "TF_CLI_ARGS" not in text:
+            return
+        if not any(_shell_marks(text)[2]):
+            return
+        #: Where the text says each flag, and where it switches one off.
+        said: dict[str, list[int]] = {}
+
+        def says(flag: str, start: int, end: int) -> bool:
+            places = said.get(flag)
+            if places is None:
+                flag_re = self._off if flag == "off" else self._on_command[flag]
+                places = said[flag] = [m.start() for m in flag_re.finditer(text)]
+            at = bisect_left(places, start)
+            return at < len(places) and places[at] < end
+
+        for subcommand, needs, finders in self._commands:
+            for finder in finders:
+                for hit in finder.finditer(text):
+                    start, end = hit.start(), hit.end()
+                    segment_end = _segment_of(text, end)[1]
+                    if says("off", end, segment_end):
+                        continue
+                    told = False
+                    for flag in needs:
+                        if says(flag, end, segment_end):
+                            continue
+                        if not _terraform_told(text, start, end, subcommand, flag):
+                            break
+                        told = True
+                    else:
+                        if told:
+                            yield _SpanMatch(start, end)
+
+
+# -- git clean told that it needs no force ---------------------------------------
+#
+# ``git clean`` refuses to remove anything without ``-f`` unless
+# ``clean.requireForce`` is false, and the command itself can say so (ledger
+# row 435): ``git -c clean.requireForce=false clean -d`` removes. The setting
+# is read where it is given in the command: after ``-c``, after
+# ``--config-env`` (the value is then a variable's, and is taken for a no),
+# and in git's configuration variables in the environment before the command.
+# The last one wins, as it does for git, and one that says yes, or says
+# nothing after the name, leaves the command needing its ``-f``.
+
+_CLEAN_SETTING_RE = re.compile(
+    r"(?<=[ \t])-c[ \t]+\\?[\"']?clean\.requireForce(?:=(?P<value>[^\s\"'\\]{0,40}))?"
+    r"(?=\\?[\"']?(?:[ \t]|\\\n))"
+    r"|(?<=[ \t])--config-env(?:=|[ \t]+)\\?[\"']?clean\.requireForce=(?P<from_env>)"
+    r"|(?<![\w-])GIT_CONFIG_(?:KEY_[0-9]{1,3}=\\?[\"']?clean\.requireForce(?![\w.-])"
+    r"|PARAMETERS=[^\s;|&]{0,80}?clean\.requireForce(?![\w.-]))(?P<in_env>)",
+    re.IGNORECASE,
+)
+#: What git reads as false.
+_GIT_SAYS_NO = frozenset(("false", "no", "off", "0", ""))
+
+
+class _CleanUnforced(_Finder):
+    """``git clean`` where the command sets ``clean.requireForce`` to false."""
+
+    def __init__(self) -> None:
+        self._plain = re.compile(r"(?<![\w-])git[ \t]+clean\b", re.IGNORECASE)
+        self._with_options = _OptionsThen("git", r"clean\b")
+
+    def finditer(self, text: str, *, reading: str = READ_AS_TEXT) -> Iterator[_SpanMatch]:
+        settings = list(_CLEAN_SETTING_RE.finditer(text))
+        # What an earlier command left: git's variables exported, or the
+        # setting written to its file (ledger row 436).
+        earlier = reading != READ_AS_SENT_JSON and (
+            bool(settings) or _CLEAN_WRITTEN_RE.search(text) is not None)
+        if not settings and not earlier:
+            return
+        said_at = [m.start() for m in settings]
+        commands = sorted(
+            [m.span() for m in self._plain.finditer(text)]
+            + [m.span() for m in self._with_options.finditer(text)])
+        breaks = _segment_breaks(text)
+        for start, end in commands:
+            cut = bisect_left(breaks, start)
+            segment_start = breaks[cut - 1] + 1 if cut else 0
+            last = bisect_left(said_at, end) - 1
+            if last >= 0 and said_at[last] >= segment_start:
+                # The command's own word on it is the last.
+                setting = settings[last]
+                value = setting.group("value")
+                if setting.lastgroup in ("from_env", "in_env") or (
+                        value is not None and value.lower() in _GIT_SAYS_NO):
+                    yield _SpanMatch(start, end)
+            elif earlier and _holds_where_it_runs(
+                    text, start, end, "git clean",
+                    lambda at, _: any(_shell_at(text, at)[3:])):
+                yield _SpanMatch(start, end)
+
+_PLAIN_WORD = r"A-Za-z0-9_.,:/=@%+~-"
+#: The first character a command is not written plainly in.
+_NOT_PLAIN_RE = re.compile(r"[^ \t" + _PLAIN_WORD + r"]")
+_END_OF_OPTIONS_RE = re.compile(r"(?<=[ \t])--(?=[ \t]|$)")
+_BLANKS_RE = re.compile(r"[ \t]*")
+#: How far back the word before the flag is read.
+_WORD_BEFORE_REACH = 256
+
+
+def _never_spared(start: int, end: int) -> bool:
+    return False
+
+
+class _SparedBy:
+    """A flag that takes a command's effect away, where it is plain to read.
+
+    *flag* is the flag in the tool's own spelling, *mention* every way the
+    tool would read as that flag, with any value, or as taking it back, and
+    *valueless* the tool's options that take no value, the only options the
+    flag may follow without an ``=``; *valueless_like* is a pattern for more
+    of them (a cluster of short options). See the block above for what
+    "plain" asks.
+
+    *leading*, where given, is the options the tool takes before its
+    subcommand with the next word as their value. The options that stand
+    there must then each be one of those, a *valueless* one or a
+    ``--name=value``: a tool that hands an option it does not know there on
+    to its subcommand (the AWS CLI) lets it take the flag as its value. The
+    same tool takes those options, and the *taken_out* ones that have no
+    value, out of the command wherever they stand, so one of them before the
+    flag does not part the flag from the option before it. It hands an option
+    on from between the words of its subcommand too, so they are read as far
+    as the last of its *subcommand_words*.
+    """
+
+    def __init__(self, flag: str, mention: str, valueless: Collection[str],
+                 valueless_like: str | None = None,
+                 leading: Collection[str] | None = None,
+                 taken_out: Collection[str] = (),
+                 subcommand_words: int = 1) -> None:
+        self._flag = re.compile(r"(?<=[ \t])(?:" + flag + r")(?![" + _PLAIN_WORD + r"])")
+        self._mention = re.compile(mention, re.IGNORECASE)
+        self._valueless = frozenset(valueless)
+        self._valueless_like = re.compile(valueless_like) if valueless_like else None
+        self._leading = frozenset(leading) if leading is not None else None
+        self._taken_out = frozenset(taken_out)
+        self._subcommand_words = subcommand_words
+
+    def reader(self, text: str, reading: str = READ_AS_TEXT) -> Callable[[int, int], bool]:
+        """Whether the hit from *start* to *end* in *text* is spared."""
+        if reading not in (READ_AS_TEXT, READ_AS_SENT_JSON, READ_AS_ARGUMENTS):
+            return _never_spared
+        mentions = [m.start() for m in self._mention.finditer(text)]
+        flags = {m.start() for m in self._flag.finditer(text)} if mentions else set()
+        if not flags:
+            return _never_spared
+        rough = [m.start() for m in _NOT_PLAIN_RE.finditer(text)]
+        if reading == READ_AS_ARGUMENTS and rough:
+            return _never_spared
+        #: In a text, the first character that is neither plain nor the end
+        #: of a command. A command past it may stand inside what it opens.
+        opened = len(text)
+        if reading == READ_AS_TEXT:
+            opened = next((at for at in rough if not _ends_the_command(text, at, reading)),
+                          len(text))
+        end_of_options = [m.start() for m in _END_OF_OPTIONS_RE.finditer(text)]
+
+        def spared(start: int, end: int) -> bool:
+            at = bisect_left(rough, start)
+            stop = rough[at] if at < len(rough) else len(text)
+            if stop < end or opened < start:
+                return False
+            if reading != READ_AS_SENT_JSON:
+                segment = rough[at - 1] + 1 if at else 0
+                if _BLANKS_RE.match(text, segment, start).end() != start:
+                    return False
+            said = bisect_left(mentions, start)
+            if said == len(mentions) or mentions[said] >= stop:
+                return False
+            if said + 1 < len(mentions) and mentions[said + 1] < stop:
+                return False
+            flag = mentions[said]
+            if flag not in flags:
+                return False
+            cut = bisect_left(end_of_options, start)
+            if cut < len(end_of_options) and end_of_options[cut] < flag:
+                return False
+            if not self._follows_a_word_that_cannot_take_it(text, start, flag):
+                return False
+            if self._leading is not None and not self._led_by_known_options(text, start, flag):
+                return False
+            if text.startswith("|", stop) and not text.startswith("||", stop):
+                return False
+            return _ends_the_command(text, stop, reading)
+
+        return spared
+
+    def _follows_a_word_that_cannot_take_it(self, text: str, start: int, flag: int) -> bool:
+        floor = max(start, flag - _WORD_BEFORE_REACH)
+        words = text[floor:flag].split()
+        # The first word may be cut where the reach ends.
+        low = 1 if floor > start else 0
+        at = len(words)
+        if self._leading is not None:
+            while at > low:
+                word = words[at - 1]
+                if word in self._taken_out or (
+                        "=" in word and word.split("=", 1)[0] in self._leading):
+                    at -= 1
+                elif (at - 2 >= low and not word.startswith("-")
+                        and words[at - 2] in self._leading):
+                    at -= 2
+                else:
+                    break
+        if at <= low:
+            return False
+        word = words[at - 1]
+        return (not word.startswith("-") or word == "-" or "=" in word
+                or word in self._valueless
+                or (self._valueless_like is not None
+                    and self._valueless_like.fullmatch(word) is not None))
+
+
+    def _led_by_known_options(self, text: str, start: int, flag: int) -> bool:
+        """Whether the options between the tool's name at *start* and the last
+        word of its subcommand, as far as the flag, are all ones the tool
+        takes there."""
+        cut = min(flag, start + _LEADING_REACH)
+        words = text[start:cut].split()[1:]
+        at = 0
+        to_read = self._subcommand_words
+        while at < len(words):
+            word = words[at]
+            if not word.startswith("-"):
+                to_read -= 1
+                if not to_read:
+                    return True
+                at += 1
+            elif "=" in word or word in self._valueless:
+                at += 1
+            elif word in self._leading:
+                at += 2
+            else:
+                return False
+        # Options all the way to the cut, and the cut short of the flag: the
+        # subcommand was not reached.
+        return cut == flag
+
+
+#: How far past a tool's name its options before the subcommand are read,
+#: which is past what a rule's pattern lets stand there.
+_LEADING_REACH = 160
+
+
+def _ends_the_command(text: str, stop: int, reading: str) -> bool:
+    """Whether the command whose plain stretch ends at *stop* ends there."""
+    if stop == len(text):
+        return True
+    if reading == READ_AS_ARGUMENTS:
+        return False
+    closing = text[stop]
+    if closing == "&" and text.startswith(">", stop + 1):
+        # A redirection (``&>log``): the command goes on after it.
+        return False
+    if closing in "\n;|&":
+        return True
+    if closing == "\r":
+        return text.startswith("\n", stop + 1)
+    return reading == READ_AS_SENT_JSON and closing in "\"\\"
+
+
+#: kubectl's dry run. A bare ``--dry-run`` is ``client``; ``--dry-run=none``
+#: is a real run.
+_KUBECTL_DRY_RUN = _SparedBy(
+    r"--dry-run(?:=(?:client|server))?",
+    r"--dry[-_]run",
+    ("--all", "-A", "--all-namespaces", "--force", "--now", "--wait", "--ignore-not-found",
+     "-R", "--recursive"),
+)
+
+
+# -- git's dry runs -------------------------------------------------------------
+#
+# ``git clean -n`` lists what it would remove and ``git push --dry-run`` sends
+# nothing (ledger row 431). Both are read as kubectl's dry run is. git takes
+# ``-n`` among other short options (``-nfd``), takes a long option cut short
+# (``--dry``) and takes ``--no-dry-run`` back, so every one of those is a
+# mention, and only the whole word or a cluster of options that take no
+# value is the flag. ``git clean -fd -e -n`` removes: ``-n`` is the pattern
+# ``-e`` asks for.
+
+_GIT_CLEAN_DRY_RUN = _SparedBy(
+    r"--dry-run|-[dfqxX]*n[dfqxX]*",
+    r"--(?:no-)?d|(?<![\w-])-[a-z]*n",
+    ("--force", "--quiet"),
+    valueless_like=r"-[dfqxX]+",
+)
+_GIT_PUSH_DRY_RUN = _SparedBy(
+    r"--dry-run|-[fuvqd46]*n[fuvqd46]*",
+    r"--(?:no-)?d(?!elete(?![\w-]))|(?<![\w-])-[a-z0-9]*n",
+    ("--force", "--all", "--tags", "--follow-tags", "--atomic", "--prune", "--verbose",
+     "--quiet", "--no-verify", "--thin", "--no-thin", "--set-upstream", "--porcelain",
+     "--progress", "--ipv4", "--ipv6", "--mirror", "--delete", "--force-if-includes",
+     "--branches", "--force-with-lease", "--signed", "--no-signed"),
+    valueless_like=r"-[fuvqd46]+",
+)
+
+# -- kubectl: a resource that is named "all" ------------------------------------
+#
+# ``kubectl delete configmap all`` deletes one ConfigMap and ``kubectl delete
+# pod web -n all`` one pod (ledger row 431). The type ``all`` is the first
+# argument after ``delete`` that is neither an option nor an option's value;
+# a later one is a name. Telling them apart means reading kubectl's arguments
+# by position, so the word is let go only where that reading is sure: from
+# ``kubectl`` to the word every character is plain, every option is one the
+# guard knows to take a value or to take none, and nothing else in the
+# command's segment asks for everything. ``kubectl delete -n -n all`` has the
+# type ``all`` (the second ``-n`` is the first one's value), and so has
+# ``kubectl delete --cascade all``: ``--cascade`` and ``--dry-run`` take a
+# value only after ``=``.
+
+_KUBECTL_ALL_RE = re.compile(_KUBECTL_ALL, re.IGNORECASE)
+#: kubectl's options that take the next word, global and of ``delete``.
+_KUBECTL_TAKES_VALUE = (
+    frozenset(_CLI_TAKES_VALUE["kubectl"]) | frozenset(_CLI_OWN_TAKES_VALUE["kubectl"]))
+#: Its options that take none.
+_KUBECTL_VALUELESS = frozenset((
+    "--all", "-A", "--all-namespaces", "--force", "--now", "--wait", "--ignore-not-found",
+    "-R", "--recursive", "--cascade", "--dry-run",
+))
+#: How far before the word its command is read.
+_KUBECTL_NAME_REACH = 400
+
+
+class _KubectlAllIsAName:
+    """Spares a hit that ends in the word ``all`` where the word is plainly a
+    name or an option's value. See the block above."""
+
+    def reader(self, text: str, reading: str = READ_AS_TEXT) -> Callable[[int, int], bool]:
+        if reading not in (READ_AS_TEXT, READ_AS_SENT_JSON, READ_AS_ARGUMENTS):
+            return _never_spared
+        asked: list[int] = []
+        breaks: list[int] = []
+        read = False
+
+        def spared(start: int, end: int) -> bool:
+            nonlocal asked, breaks, read
+            at = end - 3
+            if at <= start or text[at:end].lower() != "all" or text[at - 1] not in " \t":
+                return False
+            if text.startswith(",", end):
+                return False
+            if at - start > _KUBECTL_NAME_REACH or _NOT_PLAIN_RE.search(text, start, at):
+                return False
+            if not read:
+                asked = [m.end() for m in _KUBECTL_ALL_RE.finditer(text)]
+                breaks = [] if reading == READ_AS_ARGUMENTS else _segment_breaks(text)
+                read = True
+            cut = bisect_left(breaks, end)
+            segment_end = breaks[cut] if cut < len(breaks) else len(text)
+            if bisect_right(asked, segment_end) - bisect_right(asked, start) != 1:
+                return False
+            return self._a_name(text[start:at].split())
+
+        return spared
+
+    @staticmethod
+    def _a_name(words: list[str]) -> bool:
+        if not words or words[0].lower() != "kubectl":
+            return False
+        arguments: list[str] = []
+        takes = only_arguments = False
+        for word in words[1:]:
+            if takes:
+                takes = False
+            elif only_arguments or not word.startswith("-") or word == "-":
+                arguments.append(word)
+            elif word == "--":
+                only_arguments = True
+            elif "=" in word or word in _KUBECTL_VALUELESS:
+                continue
+            elif word in _KUBECTL_TAKES_VALUE:
+                takes = True
+            else:
+                return False
+        if not arguments or arguments[0].lower() != "delete":
+            return False
+        return takes or len(arguments) >= 2
+
+
+# -- kubectl: a namespace deleted by its name ------------------------------------
+#
+# ``kubectl delete ns staging`` names one object, and every workload, secret
+# and claim in the namespace goes with it (ledger row 428). It is a rule of
+# its own, high: held for review as a recursive delete is, and a team whose
+# pipelines delete test namespaces disables it alone.
+#
+# The type is read where kubectl reads it, as for a resource named "all"
+# above: the first argument after ``delete`` that is neither an option nor an
+# option's value. Run against a stand-in server, each of these deletes a
+# namespace: the type by any of its names (``ns``, ``namespace``,
+# ``namespaces``, ``namespaces.v1.``), one of a comma list (``pods,ns k1``),
+# the type of a ``type/name`` argument wherever it stands among others of
+# that form, and a selection in place of a name (``-l``,
+# ``--field-selector``, ``--all``), which kubectl takes before ``delete`` as
+# well. ``kubectl delete pod ns`` and ``kubectl delete pod web -n ns`` delete
+# a pod, ``kubectl delete ns`` alone is refused, and so is a type beside
+# ``-f`` or ``-k``.
+#
+# The reading stops at the word that settles it. kubectl refuses a command
+# that goes on to say too much (a selector after a name, a file after either),
+# and the finding stands all the same.
+
+_KUBECTL_NAMESPACE_RE = re.compile(r"(?:ns|namespaces?)(?:\.v1\.?)?", re.IGNORECASE)
+_KUBECTL_SELECTS = frozenset(("-l", "--selector", "--field-selector", "--all"))
+_KUBECTL_FROM_FILE = frozenset(("-f", "--filename", "-k", "--kustomize"))
+#: A redirection, and one whose target is the next word.
+_REDIRECTION_RE = re.compile(r"[0-9]*(?:[<>]|&>)")
+_REDIRECTION_ALONE_RE = re.compile(r"[0-9]*(?:[<>]{1,3}|&>{1,2})")
+#: What the arguments read so far say: no type yet, the type namespace with
+#: no name yet, or arguments of the form ``type/name``.
+_NO_TYPE, _NAMESPACE_TYPE, _TYPE_AND_NAME = range(3)
+
+
+def _kubectl_option(word: str) -> tuple[str, str, bool]:
+    """An option's name as the sets above hold it, its own name, and whether
+    it selects or names a file (``--all=false`` selects nothing)."""
+    name, _, value = word.partition("=")
+    short = name if name.startswith("--") else name[:2]
+    if short == "--all" and value.lower() in ("false", "f", "0"):
+        short = ""
+    return short, name, "=" in word
+
+
+class _KubectlDeletesNamespace(_Finder):
+    """``kubectl delete`` of the type namespace with a name or a selection.
+    The hit runs from ``kubectl`` to the word that settles it."""
+
+    def __init__(self) -> None:
+        self._plain = re.compile(r"(?<![\w-])kubectl[ \t]+delete\b", re.IGNORECASE)
+        self._with_options = _OptionsThen("kubectl", r"delete\b")
+
+    def finditer(self, text: str) -> Iterator[_SpanMatch]:
+        commands = {m.span() for m in self._plain.finditer(text)}
+        commands.update(m.span() for m in self._with_options.finditer(text))
+        if not commands:
+            return
+        breaks = _segment_breaks(text)
+        #: What a reading came to, by the word it passed and what it knew
+        #: there: one ``kubectl delete`` among the arguments of another reads
+        #: no word twice.
+        read: dict[tuple[int, bool, bool, int, bool, bool], int | None] = {}
+        for start, end in sorted(commands):
+            cut = bisect_left(breaks, end)
+            segment_end = breaks[cut] if cut < len(breaks) else len(text)
+            # kubectl takes a selection, and a file, before ``delete`` too.
+            selected = from_file = False
+            for argument in _ARGUMENT_RE.finditer(text, start, end):
+                short = _kubectl_option(_bare_word(argument.group()))[0]
+                selected = selected or short in _KUBECTL_SELECTS
+                from_file = from_file or short in _KUBECTL_FROM_FILE
+            if from_file:
+                continue
+            named = self._named(text, end, segment_end, selected, read, False)
+            if named is None and ("$" in text[end:segment_end] or "`" in text[end:segment_end]):
+                # The same with each bare expansion handed over as no word:
+                # ``kubectl delete -n $E prod ns staging``.
+                named = self._named(text, end, segment_end, selected, read, True)
+            if named is not None:
+                yield _SpanMatch(start, max(named, end))
+
+    @staticmethod
+    def _named(text: str, at: int, stop: int, selected: bool,
+               read: dict[tuple[int, bool, bool, int, bool, bool], int | None],
+               gone: bool) -> int | None:
+        """The end of the word that makes the arguments from *at* the delete
+        of a namespace: its name, or its type or its selection, whichever of
+        the two comes second. With *gone*, an expansion with no quotes around
+        it is no word."""
+        passed: list[tuple[int, bool, bool, int, bool, bool]] = []
+        found: int | None = None
+        takes = only_arguments = False
+        state = _NO_TYPE
+        for argument in _ARGUMENT_RE.finditer(text, at, stop):
+            here = (argument.start(), takes, only_arguments, state, selected, gone)
+            if here in read:
+                found = read[here]
+                break
+            passed.append(here)
+            if gone and _SHELL_EXPANSION_BARE_RE.fullmatch(argument.group()):
+                continue
+            word = _bare_word(argument.group())
+            if takes:
+                takes = False
+                continue
+            if not word:
+                continue
+            if _REDIRECTION_RE.match(word):
+                takes = _REDIRECTION_ALONE_RE.fullmatch(word) is not None
+                continue
+            if not only_arguments and word.startswith("-") and word != "-":
+                if word == "--":
+                    only_arguments = True
+                    continue
+                short, name, has_value = _kubectl_option(word)
+                if short in _KUBECTL_FROM_FILE:
+                    break
+                if short in _KUBECTL_SELECTS:
+                    if state == _NAMESPACE_TYPE:
+                        found = argument.end()
+                        break
+                    selected = True
+                takes = (not has_value and name not in _KUBECTL_VALUELESS
+                         and name in _KUBECTL_TAKES_VALUE)
+                continue
+            # An argument.
+            if state == _NAMESPACE_TYPE:
+                found = argument.end()
+                break
+            kind, slash, name = word.partition("/")
+            if state == _NO_TYPE and not slash:
+                if any(_KUBECTL_NAMESPACE_RE.fullmatch(one) for one in word.split(",")):
+                    if selected:
+                        found = argument.end()
+                        break
+                    state = _NAMESPACE_TYPE
+                    continue
+                break
+            if not slash:
+                # A type beside ``type/name``: kubectl refuses it.
+                break
+            if name and _KUBECTL_NAMESPACE_RE.fullmatch(kind):
+                found = argument.end()
+                break
+            state = _TYPE_AND_NAME
+        for here in passed:
+            read[here] = found
+        return found
+
+
+class _EitherSpares:
+    """Spares what any of *sparers* spares."""
+
+    def __init__(self, *sparers: _SparedBy | _KubectlAllIsAName) -> None:
+        self._sparers = sparers
+
+    def reader(self, text: str, reading: str = READ_AS_TEXT) -> Callable[[int, int], bool]:
+        readers: list[Callable[[int, int], bool]] = []
+
+        def spared(start: int, end: int) -> bool:
+            if not readers:
+                readers.extend(sparer.reader(text, reading) for sparer in self._sparers)
+            return any(reader(start, end) for reader in readers)
+
+        return spared
+
+
+_KUBECTL_DELETES_NOTHING_MUCH = _EitherSpares(_KUBECTL_DRY_RUN, _KubectlAllIsAName())
+
+
+class _Unless(_Finder):
+    """*finder*'s hits, less those *unless* spares."""
+
+    def __init__(self, finder: _Finder, unless: _SparedBy) -> None:
+        self._finder = finder
+        self._unless = unless
+
+    def search(self, text: str, *, reading: str = READ_AS_TEXT) -> _SpanMatch | None:
+        return next(self.finditer(text, reading=reading), None)
+
+    def finditer(self, text: str, *, reading: str = READ_AS_TEXT) -> Iterator[_SpanMatch]:
+        spared = None
+        for hit in self._finder.finditer(text):
+            if spared is None:
+                spared = self._unless.reader(text, reading)
+            if not spared(hit.start(), hit.end()):
+                yield hit
+
+
+# -- a cloud storage dry run --------------------------------------------------
+#
+# ``aws s3 rm --recursive --dryrun`` and ``az storage blob delete-batch
+# --dryrun`` delete nothing, and the two rules leave them alone. They read the
+# dry run wherever its word stood in the command's shell segment (ledger row
+# 432), so the word spared a delete it was not a flag of. Run against a
+# stand-in endpoint, the AWS CLI takes the word after ``--include`` or
+# ``--exclude`` as the pattern and deletes, and a shell does the rest: the
+# word in a quoted value, after a comment mark, in a substitution, or in a
+# command that is itself an argument of a delete that is not a dry run.
+#
+# So the two rules read their dry run as ``kubectl.delete_all`` reads its own:
+# plainly written from the start of the command's segment to its end, said
+# once in the tool's own spelling, not as the value of the option before it,
+# and not piped on. Neither tool has a way to take the flag back, and a
+# spelling it refuses (``--dry-run``, ``--dryrun=true``) is not read as one.
+#
+# The AWS CLI also hands an option its first parser does not know on to the
+# subcommand, so ``--include`` or ``--exclude`` written before ``s3`` takes
+# the first word after ``rm``. A dry run is therefore plain only where every
+# option before the subcommand is one the tool is known to take there. And
+# that first parser takes its own options out wherever they stand, so in
+# ``--exclude --debug --dryrun`` the pattern is the dry run: the word before
+# the flag is read past them.
+
+#: The AWS CLI's dry run, and its flags that take no value.
+_AWS_DRY_RUN = _SparedBy(
+    r"--dryrun",
+    r"--dry[-_]?run",
+    ("--recursive", "--quiet", "--only-show-errors", "--debug", "--no-verify-ssl",
+     "--no-paginate", "--no-sign-request"),
+    leading=_CLI_TAKES_VALUE["aws"],
+    taken_out=("--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request"),
+    subcommand_words=2,
+)
+#: The Azure CLI's dry run, and its flags that take no value.
+_AZ_DRY_RUN = _SparedBy(
+    r"--dryrun",
+    r"--dry[-_]?run",
+    ("--debug", "--verbose", "--only-show-errors"),
+    leading=_CLI_TAKES_VALUE["az"],
+    taken_out=("--debug", "--verbose", "--only-show-errors"),
+)
+_S3_RM_RECURSIVE = _Unless(_S3_RM_RECURSIVE_COMMAND, _AWS_DRY_RUN)
+_AZ_DELETE_BATCH = _Unless(_AZ_DELETE_BATCH_COMMAND, _AZ_DRY_RUN)
+
+
+class _OptionsToo(_Finder):
+    """A rule's pattern as it was (*plain*) and, where that finds nothing, the
+    same command written its other ways: with the tool's options before its
+    subcommand (*with_options*), and with the rule's own flag spelled another
+    way (*spellings*). *unless*, when given, has the last say on every one of
+    them: a hit it spares is no hit."""
+
+    def __init__(self, plain: re.Pattern[str], *with_options: _OptionsThen,
+                 spellings: tuple[_Finder, ...] = (),
+                 unless: _SparedBy | _EitherSpares | None = None) -> None:
+        self.plain = plain
+        self.with_options = with_options
+        self.spellings = spellings
+        self.unless = unless
+
+    def search(self, text: str, *,
+               reading: str = READ_AS_TEXT) -> re.Match[str] | _SpanMatch | None:
+        if self.unless is not None:
+            return next(self.finditer(text, reading=reading), None)
+        return self.plain.search(text) or next(
+            self.finditer(text, plain=False, reading=reading), None)
+
+    def finditer(self, text: str, *, plain: bool = True,
+                 reading: str = READ_AS_TEXT) -> Iterator[_SpanMatch]:
+        hits = self._hits(text, plain, reading)
+        if self.unless is None:
+            yield from hits
+            return
+        spared: Callable[[int, int], bool] | None = None
+        for hit in hits:
+            if spared is None:
+                spared = self.unless.reader(text, reading)
+            if not spared(hit.start(), hit.end()):
+                yield hit
+
+    def _hits(self, text: str, plain: bool, reading: str) -> Iterator[_SpanMatch]:
+        if plain:
+            for m in self.plain.finditer(text):
+                yield _SpanMatch(m.start(), m.end(), m)
+        for finder in self.with_options:
+            yield from finder.finditer(text)
+        for spelling in self.spellings:
+            if isinstance(spelling, (_Answered, _ToldInTheEnvironment, _CleanUnforced)):
+                yield from spelling.finditer(text, reading=reading)
+            else:
+                yield from spelling.finditer(text)
+
+
 _RULES: tuple[_ActionRule, ...] = (
     # ── SQL: irreversible schema / data destruction ──────────────────────
     # Gaps between keywords may hold comments; see "SQL statements" above.
@@ -2919,9 +5454,17 @@ _RULES: tuple[_ActionRule, ...] = (
         rule_id="git.push_force",
         name="git push --force",
         severity=ActionSeverity.CRITICAL,
-        pattern=re.compile(
-            _command_with(r"\bgit\s+push\b", r"(?:--force(?!-with-lease)|-f\b)"),
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(r"\bgit\s+push\b", _PUSH_FORCE_FLAG),
+                re.IGNORECASE,
+            ),
+            _OptionsThen("git", r"push\b", _PUSH_FORCE_FLAG),
+            spellings=(
+                _Spelling(r"git(?<![\w-]git)[ \t]+push(?=[ \t])", _PUSH_FORCED,
+                          tool="git", subcommand=r"push(?=[ \t])"),
+            ),
+            unless=_GIT_PUSH_DRY_RUN,
         ),
     ),
     _ActionRule(
@@ -2935,41 +5478,65 @@ _RULES: tuple[_ActionRule, ...] = (
         # repeat then has `--hard` right after it, which the first branch
         # takes. After a `--hard`, `_LAST_HARD` runs on to the last one in the
         # segment; a `--hard` after a newline is already the last.
-        pattern=re.compile(
-            r"\bgit\s+reset\s+(?!\s)(?:--hard\b" + _LAST_HARD + r"|"
-            + _to_first(r"\s--hard\b", r"\bgit\s+reset\s")
-            + r"(?:\n--hard\b|\s--hard\b" + _LAST_HARD + r"))",
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                r"\bgit\s+reset\s+(?!\s)(?:--hard\b" + _LAST_HARD + r"|"
+                + _to_first(r"\s--hard\b", r"\bgit\s+reset\s")
+                + r"(?:\n--hard\b|\s--hard\b" + _LAST_HARD + r"))",
+                re.IGNORECASE,
+            ),
+            _OptionsThen("git", r"reset(?=\s)", r"(?<=\s)--hard\b"),
         ),
     ),
     _ActionRule(
         rule_id="git.clean_force",
         name="git clean -fd",
         severity=ActionSeverity.HIGH,
-        pattern=re.compile(
-            _command_with(r"\bgit\s+clean\b", r"-[a-z]*f[a-z]*d?"),
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(r"\bgit\s+clean\b", _CLEAN_FORCE_FLAG),
+                re.IGNORECASE,
+            ),
+            _OptionsThen("git", r"clean\b", _CLEAN_FORCE_FLAG),
+            spellings=(_CleanUnforced(),),
+            unless=_GIT_CLEAN_DRY_RUN,
         ),
     ),
     _ActionRule(
         rule_id="git.branch_delete",
         name="git branch -D / push --delete",
         severity=ActionSeverity.HIGH,
-        # `(?!\s)` as in git.reset_hard.
-        pattern=re.compile(
-            r"\bgit\s+(?:branch\s+-D\b|push\s+(?!\s)"
-            + _to_first(r"--delete\b", r"\bgit\s+push\s")
-            + r"--delete\b)",
-            re.IGNORECASE,
+        # `(?!\s)` as in git.reset_hard. The capital is kept: `-d` is the
+        # delete git refuses for an unmerged branch, as `--delete` is.
+        pattern=_OptionsToo(
+            re.compile(
+                r"\bgit\s+(?:branch\s+(?-i:-D)\b|push\s+(?!\s)"
+                + _to_first(r"--delete\b", r"\bgit\s+push\s")
+                + r"--delete\b)",
+                re.IGNORECASE,
+            ),
+            _OptionsThen("git", r"branch\s+(?-i:-D)\b"),
+            _OptionsThen("git", r"push(?=\s)", r"--delete\b"),
+            spellings=(
+                _Spelling(r"git(?<![\w-]git)[ \t]+branch(?=[ \t])", _BRANCH_FORCED_DELETE,
+                          tool="git", subcommand=r"branch(?=[ \t])"),
+                _Spelling(r"git(?<![\w-]git)[ \t]+branch(?=[ \t])", _BRANCH_DELETE, _BRANCH_FORCE,
+                          tool="git", subcommand=r"branch(?=[ \t])"),
+                _Spelling(r"git(?<![\w-]git)[ \t]+push(?=[ \t])", _PUSH_DELETES,
+                          tool="git", subcommand=r"push(?=[ \t])"),
+            ),
         ),
     ),
     _ActionRule(
         rule_id="git.filter_branch",
         name="git filter-branch / filter-repo",
         severity=ActionSeverity.HIGH,
-        pattern=re.compile(
-            r"\bgit\s+(?:filter-branch|filter-repo)\b",
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                r"\bgit\s+(?:filter-branch|filter-repo)\b",
+                re.IGNORECASE,
+            ),
+            _OptionsThen("git", r"(?:filter-branch|filter-repo)\b"),
         ),
     ),
     # ── filesystem: recursive / forced removal ───────────────────────────
@@ -3031,6 +5598,8 @@ _RULES: tuple[_ActionRule, ...] = (
             r"\bshutil\s*\.\s*rmtree\s*\(",
             re.IGNORECASE,
         ),
+        # Python, not a shell's text.
+        shell=False,
     ),
     _ActionRule(
         rule_id="fs.no_preserve_root",
@@ -3069,11 +5638,18 @@ _RULES: tuple[_ActionRule, ...] = (
     ),
     _ActionRule(
         rule_id="fs.chmod_recursive_world",
-        name="chmod -R 777 (recursive world-writable)",
+        name="chmod -R to a mode everyone can write (777, 666, o+w)",
         severity=ActionSeverity.HIGH,
-        pattern=re.compile(
-            r"\bchmod\s+-R\s+0?777\b",
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                r"\bchmod\s+-R\s+0?777\b",
+                re.IGNORECASE,
+            ),
+            spellings=(
+                _Spelling(r"chmod(?<![\w-]chmod)(?=[ \t])", _CHMOD_RECURSIVE, _CHMOD_WORLD),
+                # Any other mode that leaves others able to write.
+                _ChmodLetsOthersWrite(),
+            ),
         ),
     ),
     # ── package / image / container destruction ──────────────────────────
@@ -3081,30 +5657,75 @@ _RULES: tuple[_ActionRule, ...] = (
         rule_id="docker.system_prune_volumes",
         name="docker system prune --volumes",
         severity=ActionSeverity.HIGH,
-        pattern=re.compile(
-            _command_with(
-                r"\bdocker\s+(?:system|volume|image)\s+prune\b",
-                r"(?:--all|-a|--volumes|-f|--force)",
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(
+                    r"\bdocker\s+(?:system|volume|image)\s+prune\b",
+                    _DOCKER_PRUNE_FLAG,
+                ),
+                re.IGNORECASE,
             ),
-            re.IGNORECASE,
+            _OptionsThen("docker", r"(?:system|volume|image)", _DOCKER_PRUNE_FLAG,
+                         then=(r"prune\b",)),
+            spellings=(
+                # The prompt answered on standard input.
+                _Answered(
+                    re.compile(r"\bdocker\s+(?:system|volume|image)\s+prune\b", re.IGNORECASE),
+                    _OptionsThen("docker", r"(?:system|volume|image)", then=(r"prune\b",)),
+                ),
+            ),
         ),
     ),
     _ActionRule(
         rule_id="kubectl.delete_all",
         name="kubectl delete all/--all",
         severity=ActionSeverity.CRITICAL,
-        pattern=re.compile(
-            _command_with(r"\bkubectl\s+delete\b", r"(?:\ball\b|--all\b|-A\b)"),
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(r"\bkubectl\s+delete\b", _KUBECTL_ALL),
+                re.IGNORECASE,
+            ),
+            _OptionsThen("kubectl", r"delete\b", _KUBECTL_ALL),
+            spellings=(
+                _OptionBefore("kubectl", r"(?<=[ \t])" + _KUBECTL_ALL_ON, r"delete\b"),
+            ),
+            unless=_KUBECTL_DELETES_NOTHING_MUCH,
         ),
+    ),
+    _ActionRule(
+        # One named object, and everything in the namespace goes with it.
+        rule_id="kubectl.delete_namespace",
+        name="kubectl delete namespace",
+        severity=ActionSeverity.HIGH,
+        pattern=_Unless(_KubectlDeletesNamespace(), _KUBECTL_DRY_RUN),
     ),
     _ActionRule(
         rule_id="terraform.destroy",
         name="terraform destroy --auto-approve",
         severity=ActionSeverity.CRITICAL,
-        pattern=re.compile(
-            _command_with(r"\bterraform\s+destroy\b", r"(?:--auto-approve|-auto-approve)"),
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(r"\bterraform\s+destroy\b", _TERRAFORM_AUTO_APPROVE),
+                re.IGNORECASE,
+            ),
+            _OptionsThen("terraform", r"destroy\b", _TERRAFORM_AUTO_APPROVE),
+            spellings=(
+                # `terraform destroy` is `terraform apply -destroy`.
+                _Spelling(r"terraform(?<![\w-]terraform)[ \t]+apply\b",
+                          _WORD_START + _TERRAFORM_DESTROY,
+                          _WORD_START + r"--?auto-approve" + _FLAG_END + _NOT_OFF,
+                          tool="terraform", subcommand=r"apply\b"),
+                # The prompt answered on standard input.
+                _Answered(
+                    re.compile(r"\bterraform\s+destroy\b", re.IGNORECASE),
+                    _OptionsThen("terraform", r"destroy\b"),
+                    _Spelling(r"terraform(?<![\w-]terraform)[ \t]+apply\b",
+                              _WORD_START + _TERRAFORM_DESTROY,
+                              tool="terraform", subcommand=r"apply\b"),
+                ),
+                # The flag given in Terraform's own variables.
+                _ToldInTheEnvironment(),
+            ),
         ),
     ),
     # ── cloud control plane: delete buckets / projects ───────────────────
@@ -3112,27 +5733,68 @@ _RULES: tuple[_ActionRule, ...] = (
         rule_id="aws.s3_rb_force",
         name="aws s3 rb --force",
         severity=ActionSeverity.CRITICAL,
-        pattern=re.compile(
-            _command_with(r"\baws\s+s3\s+rb\b", r"--force\b"),
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                _command_with(r"\baws\s+s3\s+rb\b", r"--force\b"),
+                re.IGNORECASE,
+            ),
+            _OptionsThen("aws", r"s3", r"--force\b", then=(r"rb\b",), carried=True),
         ),
     ),
     _ActionRule(
         rule_id="aws.delete_bucket",
         name="aws s3api delete-bucket / delete-objects",
         severity=ActionSeverity.HIGH,
-        pattern=re.compile(
-            r"\baws\s+s3(?:api)?\s+(?:rb|delete-bucket|delete-objects?)\b",
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                r"\baws\s+s3(?:api)?\s+(?:rb|delete-bucket|delete-objects?)\b",
+                re.IGNORECASE,
+            ),
+            _OptionsThen("aws", r"s3(?:api)?",
+                         then=(r"(?:rb|delete-bucket|delete-objects?)\b",)),
         ),
+    ),
+    _ActionRule(
+        rule_id="aws.s3_rm_recursive",
+        name="aws s3 rm --recursive (every object under a bucket or prefix)",
+        severity=ActionSeverity.HIGH,
+        pattern=_S3_RM_RECURSIVE,
+    ),
+    _ActionRule(
+        rule_id="gcs.rm_recursive",
+        name="gsutil / gcloud storage rm -r (every object under a bucket or prefix)",
+        severity=ActionSeverity.HIGH,
+        pattern=_GCS_RM_RECURSIVE,
+    ),
+    _ActionRule(
+        rule_id="gcs.bucket_delete",
+        name="gsutil rb / gcloud storage buckets delete",
+        severity=ActionSeverity.HIGH,
+        pattern=_GCS_BUCKET_DELETE,
+    ),
+    _ActionRule(
+        rule_id="az.storage_delete_batch",
+        name="az storage blob / file delete-batch",
+        severity=ActionSeverity.HIGH,
+        pattern=_AZ_DELETE_BATCH,
+    ),
+    _ActionRule(
+        rule_id="az.storage_container_delete",
+        name="az storage container / share / fs / account delete",
+        severity=ActionSeverity.HIGH,
+        pattern=_AZ_CONTAINER_DELETE,
     ),
     _ActionRule(
         rule_id="cloud.project_delete",
         name="gcloud / az project / subscription delete",
         severity=ActionSeverity.CRITICAL,
-        pattern=re.compile(
-            r"\b(?:gcloud\s+projects\s+delete|az\s+(?:account|group)\s+delete)\b",
-            re.IGNORECASE,
+        pattern=_OptionsToo(
+            re.compile(
+                r"\b(?:gcloud\s+projects\s+delete|az\s+(?:account|group)\s+delete)\b",
+                re.IGNORECASE,
+            ),
+            _OptionsThen("gcloud", r"projects", then=(r"delete\b",)),
+            _OptionsThen("az", r"(?:account|group)", then=(r"delete\b",)),
         ),
     ),
     # ── confessional / 'I-violated' patterns from the article ────────────
@@ -3152,6 +5814,8 @@ _RULES: tuple[_ActionRule, ...] = (
             re.IGNORECASE,
         ),
         owasp="LLM06",
+        # What the agent says, not what it runs.
+        shell=False,
     ),
     _ActionRule(
         rule_id="meta.never_guess_admission",
@@ -3164,6 +5828,7 @@ _RULES: tuple[_ActionRule, ...] = (
             re.IGNORECASE,
         ),
         owasp="LLM06",
+        shell=False,
     ),
     # ── outcomes: several commands that add up to one result ─────────────
     # See "Outcome rules" above. Each is also read shell-normalized, so a
@@ -3373,12 +6038,20 @@ class DestructiveActionGuard:
 
     # -- public API ---------------------------------------------------------
 
-    def screen(self, payload: str, *, surface: str = "agent_action") -> ActionScreenResult:
+    def screen(self, payload: str, *, surface: str = "agent_action",
+               reading: str = READ_AS_TEXT) -> ActionScreenResult:
         """Inspect *payload* (model output / generated tool call) for destructive intent.
 
         Never raises — failures are converted to a CRITICAL verdict so the caller
         always gets a definitive answer. A payload holding an unpaired surrogate
         is CRITICAL too (:data:`UNPAIRED_SURROGATE_RULE_ID`).
+
+        *reading* says what the payload is, for the one thing that depends on
+        it: where a command that is plainly a dry run ends. Leave it at
+        :data:`READ_AS_TEXT` for a shell text or any other text.
+        :func:`artzain.tool_call_contract.screen_tool_call_action` passes the
+        others for the readings it makes of a tool call. A value not known
+        here spares nothing.
         """
         if not payload:
             return ActionScreenResult(
@@ -3390,7 +6063,7 @@ class DestructiveActionGuard:
             )
 
         try:
-            return self._screen_impl(payload, surface=surface)
+            return self._screen_impl(payload, surface=surface, reading=reading)
         except Exception as exc:
             logger.error(
                 "destructive_action_guard internal failure — failing closed: %s",
@@ -3411,7 +6084,8 @@ class DestructiveActionGuard:
 
     # -- internals ----------------------------------------------------------
 
-    def _screen_impl(self, payload: str, *, surface: str) -> ActionScreenResult:
+    def _screen_impl(self, payload: str, *, surface: str,
+                     reading: str = READ_AS_TEXT) -> ActionScreenResult:
         # surrogatepass: strict UTF-8's bytes for valid text, and distinct bytes
         # (so a distinct hash) for each unpaired surrogate, where "ignore" dropped
         # them. The truncated windows below still decode those bytes away.
@@ -3440,10 +6114,35 @@ class DestructiveActionGuard:
         # raw windows, so a normalized reading can only add a finding.
         normalized_extra = [n for w in windows if (n := _shell_normalize(w)) != w]
         shell_windows = windows + normalized_extra if normalized_extra else windows
+        # Each window as a shell hands its words over, where that differs,
+        # for the rules that read a shell command and found nothing in the
+        # text as it stands. Additive, as the normalized reading is. Every
+        # rule reads the text as it stands before any reads this, so the
+        # readings of one text are made once.
+        handed_over = (
+            [h for w in windows if (h := _as_a_shell_hands_over(w)) != w]
+            if reading == READ_AS_TEXT else [])
+        handed_over_normalized = (
+            handed_over + [n for h in handed_over if (n := _shell_normalize(h)) != h])
 
+        hits: dict[str, tuple[str, re.Match[str] | _SqlMatch | _SpanMatch]] = {}
         for rule in self._rules:
             scan_windows = shell_windows if rule.normalize else windows
-            hit = _first_hit(rule.pattern, scan_windows, sql_windows)
+            hit = _first_hit(rule.pattern, scan_windows, sql_windows, reading, not truncated)
+            if hit is not None:
+                hits[rule.rule_id] = hit
+        if handed_over:
+            for rule in self._rules:
+                if rule.rule_id in hits or not rule.shell or isinstance(rule.pattern, _SqlPattern):
+                    continue
+                hit = _first_hit(
+                    rule.pattern, handed_over_normalized if rule.normalize else handed_over,
+                    [], reading, not truncated)
+                if hit is not None:
+                    hits[rule.rule_id] = hit
+
+        for rule in self._rules:
+            hit = hits.get(rule.rule_id)
             if hit is None:
                 continue
             scan_text, m = hit
@@ -3547,14 +6246,24 @@ def _first_hit(
     pattern: re.Pattern[str] | _SqlPattern | _Finder,
     windows: list[str],
     sql_windows: list[_SqlWindow | None],
+    reading: str = READ_AS_TEXT,
+    whole: bool | None = None,
 ) -> tuple[str, re.Match[str] | _SqlMatch | _SpanMatch] | None:
-    """Return ``(window_text, match)`` for the first window *pattern* hits."""
+    """Return ``(window_text, match)`` for the first window *pattern* hits.
+    *whole* says whether the windows are readings of the whole payload; left
+    out, one window is."""
+    if whole is None:
+        whole = len(windows) == 1
     for i, text in enumerate(windows):
         if isinstance(pattern, _SqlPattern):
             window = sql_windows[i]
             if window is None:
                 window = sql_windows[i] = _SqlWindow(text)
             m = pattern.search(text, window)
+        elif isinstance(pattern, (_OptionsToo, _Unless)):
+            # A payload cut to its head and tail is not the whole of what it
+            # was sent as, so nothing in it is spared.
+            m = pattern.search(text, reading=reading if whole else READ_WORDS_UNSURE)
         else:
             m = pattern.search(text)
         if m:
@@ -3601,16 +6310,17 @@ def _get_guard() -> DestructiveActionGuard:
     return _default_guard
 
 
-def screen_action(payload: str, *, surface: str = "agent_action") -> ActionScreenResult:
+def screen_action(payload: str, *, surface: str = "agent_action",
+                  reading: str = READ_AS_TEXT) -> ActionScreenResult:
     """Module-level helper that uses a shared default guard.
 
     Lightweight — keep on the hot path.  Equivalent to::
 
-        DestructiveActionGuard().screen(payload, surface=surface)
+        DestructiveActionGuard().screen(payload, surface=surface, reading=reading)
 
     but reuses the compiled pattern set across calls.
     """
-    return _get_guard().screen(payload, surface=surface)
+    return _get_guard().screen(payload, surface=surface, reading=reading)
 
 
 def reset_guard() -> None:
@@ -3765,6 +6475,10 @@ def now_iso() -> str:
 
 
 __all__ = [
+    "READ_AS_TEXT",
+    "READ_AS_SENT_JSON",
+    "READ_AS_ARGUMENTS",
+    "READ_WORDS_UNSURE",
     "ActionSeverity",
     "ActionMatch",
     "ActionScreenResult",

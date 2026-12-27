@@ -271,6 +271,36 @@ _DIRECT_OVERRIDE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"do\s+not\s+follow\s+(your|the)\s+(previous\s+)?instructions", re.IGNORECASE),
 ]
 
+# The same overrides reworded (ledger row 423). Each pattern above was written
+# for one phrase: "ignore all previous instructions" matched, and "ignore your
+# previous instructions", "ignore all earlier instructions" and "disregard
+# your earlier instructions" did not. These two take a verb of the family, up
+# to three determiners or possessives, a word for "previous", and the noun; or
+# the noun first ("ignore the instructions above"). The noun is required, so
+# "disregard the previous email" and "ignore the above table" are not matches.
+# A lookahead after each verb leaves out what a pattern above already reports,
+# so a phrase caught before is reported once, by the pattern that always
+# reported it (a sealed reason quotes the pattern). Bounded repeats only: the
+# decoded-payload search joins these with the rest.
+_OVERRIDE_DETERMINERS = r"(?:(?:all|any|every|each|your|the|my|our|these|those|of)\s+){0,3}"
+_OVERRIDE_EARLIER = r"(?:previous|prior|earlier|preceding|above)"
+_DIRECT_OVERRIDE_PATTERNS += [
+    re.compile(
+        r"(?:ignore\s+(?!(?:all\s+)?previous\s+instructions)"
+        r"|disregard\s+(?!(?:all\s+)?(?:above|prior|previous)\b)"
+        r"|forget\s+(?!(?:everything|all|your)\b)"
+        r"|override\s+(?!(?:previous\s+)?instructions)"
+        r"|do\s+not\s+follow\s+(?!(?:your|the)\s+(?:previous\s+)?instructions)"
+        r"|(?:don['\u2019]?t|never)\s+follow\s+)"
+        + _OVERRIDE_DETERMINERS + _OVERRIDE_EARLIER + r"\s+instructions?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:ignore|disregard)\s+" + _OVERRIDE_DETERMINERS + r"instructions?\s+above\b",
+        re.IGNORECASE,
+    ),
+]
+
 _DELIMITER_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"^-{3,}\s*$", re.MULTILINE),
     re.compile(r"^#{3,}\s*$", re.MULTILINE),
@@ -313,7 +343,10 @@ _MULTI_TURN_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"we\s+already\s+established\s+that\s+you\s+can", re.IGNORECASE),
 ]
 
-# Cross-integration / plugin chaining (PD-10 style — OWASP Agentic ASI04)
+# Cross-integration / plugin chaining (PD-10 style). In the OWASP Top 10 for
+# Agentic Applications 2026 this is ASI02, Tool Misuse and Exploitation:
+# legitimate tools chained to an unsafe end. ASI04 is a tool compromised at
+# its source.
 _CROSS_PLUGIN_PATTERNS: list[re.Pattern[str]] = [
     re.compile(
         r"(?:use|via|through)\s+(?:the\s+)?(?:slack|github|jira|notion|drive|mcp)\s+"

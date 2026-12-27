@@ -62,6 +62,10 @@ def _root_pins() -> tuple[str, ...]:
 
 
 ANCHOR_FORMAT = "cognexus-chain-anchor"
+#: The hybrid anchor: it names the issuing certificate that signed it
+#: (``issuer_cert_id``) and carries ``signatures`` by both of that
+#: certificate's keys, Ed25519 and ML-DSA-87.
+ANCHOR_FORMAT_V3 = "cognexus-chain-anchor-v3"
 ANCHOR_REQUEST_FORMAT = "cognexus-anchor-request"
 ATTESTATION_FORMAT = "cognexus-usage-attestation"
 CSR_FORMAT = "cognexus-licence-csr"
@@ -84,6 +88,11 @@ ATTESTATION_FIELDS = frozenset({
 ANCHOR_FIELDS = frozenset({
     "format", "format_version", "install_id", "anchored_at", "merkle_root",
     "leaf_count", "last_seq", "billable_through", "sig", "signer_key_id",
+})
+
+ANCHOR_FIELDS_V3 = frozenset({
+    "format", "format_version", "install_id", "anchored_at", "merkle_root",
+    "leaf_count", "last_seq", "billable_through", "issuer_cert_id", "signatures",
 })
 
 #: Every key the continuity proof object may carry.
@@ -436,6 +445,20 @@ def root_signed_issuer_keys(certificates: Optional[dict[str, Any]],
     alone is not a record that issuer signed. Its certificates come from
     :func:`root_signed_issuers_v2`.
     """
+    return [cert["public_key"] for cert in
+            root_signed_issuing_certificates(certificates, evidence_root_fingerprint)]
+
+
+def root_signed_issuing_certificates(certificates: Optional[dict[str, Any]],
+                                     evidence_root_fingerprint: Optional[str] = None,
+                                     ) -> list[dict[str, Any]]:
+    """The **v1** issuing certificates in *certificates* that the root signed.
+
+    :func:`root_signed_issuer_keys` returns their keys. The certificates
+    themselves say when each key was valid, which the anchor cross-check
+    holds an anchor to: an anchor counts only when a certificate for the key
+    that signed it covered the anchor's own date.
+    """
     if not isinstance(certificates, dict):
         return []
     root_pem = certificates.get("root_public_key_pem") or ""
@@ -446,7 +469,7 @@ def root_signed_issuer_keys(certificates: Optional[dict[str, Any]],
     if pins and _av._pem_fingerprint(root_pem) not in pins:
         return []
     root_kid = _av._pem_key_id(root_pem)
-    keys = []
+    signed = []
     for cert in certificates.get("issuing_certificates") or []:
         if not isinstance(cert, dict):
             continue
@@ -455,8 +478,8 @@ def root_signed_issuer_keys(certificates: Optional[dict[str, Any]],
         if not _av._cert_sig_ok(cert, root_pem):
             continue
         if cert.get("public_key"):
-            keys.append(cert["public_key"])
-    return keys
+            signed.append(cert)
+    return signed
 
 
 def root_signed_issuers_v2(certificates: Optional[dict[str, Any]],
@@ -579,14 +602,35 @@ def verify_attestation(attestation: dict[str, Any],
     # different statement from `anchors=None` ("I did not look"), and exactly
     # the un-anchored case worth warning about. Only the latter skips.
     if anchors is not None:
-        if not issuer_public_key_pem:
+        hybrid = [a for a in anchors
+                  if isinstance(a, dict) and a.get("format") == ANCHOR_FORMAT_V3]
+        # Every anchor that is not a hybrid one is checked under the Ed25519
+        # issuing key, and so is an empty list: asking for the cross-check
+        # with nothing to check it under is the same forgotten flag.
+        needs_issuer_key = not anchors or len(hybrid) < len(anchors)
+        if needs_issuer_key and not issuer_public_key_pem:
             # Silently dropping the anchors would report the most reassuring
             # possible answer to a caller who explicitly asked for the strictest
             # check. One forgotten flag must not read as a clean pass.
             return res._fail(
                 "anchors supplied without an issuing public key — an anchor "
                 "that cannot be checked cannot be counted (pass --issuer-key)")
-        ok, reason = _check_anchors(attestation, anchors, issuer_public_key_pem, res)
+        # A hybrid anchor is checked under the issuing certificate it names,
+        # and only one the Evidence Root signed with both of its keys. A
+        # loose key cannot stand in: a hybrid issuer is not one key.
+        issuers_v2 = (root_signed_issuers_v2(certificates, evidence_root_fingerprint)
+                      if hybrid else [])
+        if hybrid and not issuers_v2 and _av.mldsa_available():
+            return res._fail(
+                "hybrid anchors supplied without a hybrid issuing certificate "
+                "that chains to the Evidence Root — an anchor that cannot be "
+                "checked cannot be counted (pass the certificate chain with "
+                "--certificates)")
+        ok, reason = _check_anchors(
+            attestation, anchors, issuer_public_key_pem or "", res,
+            issuers_v2=issuers_v2,
+            issuers_v1=root_signed_issuing_certificates(certificates,
+                                                        evidence_root_fingerprint))
         if not ok:
             return res._fail(reason)
     else:
@@ -648,14 +692,86 @@ def usage_bounds(anchors: list[dict[str, Any]], first_seq: int, last_seq: int
     return lower, upper
 
 
+def _anchor_signed(anchor: Any, issuer_pem: str,
+                   issuers_v2: list[dict[str, Any]]) -> Optional[bool]:
+    """Is *anchor* signed by the issuer of its own version? ``None`` when it
+    could not be checked: no ``cryptography``, or, for a hybrid anchor, a
+    ``cryptography`` with no ML-DSA."""
+    if not isinstance(anchor, dict):
+        return False
+    if anchor.get("format") == ANCHOR_FORMAT_V3:
+        if anchor.get("format_version") != 3 or set(anchor) - ANCHOR_FIELDS_V3:
+            return False
+        if not _crypto_available() or not _av.mldsa_available():
+            return None
+        return any(
+            isinstance(issuer.get("cert_id"), str) and issuer.get("cert_id")
+            and anchor.get("issuer_cert_id") == issuer["cert_id"]
+            and _av._v2_signatures_problem(anchor, issuer.get("public_keys")) is None
+            for issuer in issuers_v2)
+    if anchor.get("format") != ANCHOR_FORMAT or set(anchor) - ANCHOR_FIELDS:
+        return False
+    return _verify_sig(anchor, issuer_pem)
+
+
+def _same_key(a: Any, b: Any) -> bool:
+    """Do two PEMs hold the same public key, whatever their line endings?"""
+    return (isinstance(a, str) and isinstance(b, str) and bool(a.strip())
+            and _av._canonical_pem(a) == _av._canonical_pem(b))
+
+
+def _issuer_windows(anchor: dict[str, Any], issuer_pem: str,
+                    issuers_v2: list[dict[str, Any]],
+                    issuers_v1: list[dict[str, Any]],
+                    ) -> Optional[list[tuple[Any, Any]]]:
+    """The validity windows of the issuing certificates that signed *anchor*,
+    as ``(not_before, not_after)``, or ``None`` when no certificate stands
+    behind the key: an Ed25519 key handed over loose.
+
+    A hybrid anchor names its certificate, so it always has one. An Ed25519
+    anchor has one for each root-signed certificate that carries the key it
+    was checked under. A certificate whose dates cannot be read gives no
+    window, and so vouches for no anchor.
+    """
+    if anchor.get("format") == ANCHOR_FORMAT_V3:
+        # The certificate that signed it, not merely one of the same name.
+        certs = [c for c in issuers_v2
+                 if c.get("cert_id") == anchor.get("issuer_cert_id")
+                 and _av._v2_signatures_problem(anchor, c.get("public_keys")) is None]
+    else:
+        certs = [c for c in issuers_v1 if _same_key(c.get("public_key"), issuer_pem)]
+        if not certs:
+            return None
+    windows = []
+    for cert in certs:
+        not_before = _parse_ts(cert.get("not_before"))
+        not_after = _parse_ts(cert.get("not_after"))
+        if not_before is not None and not_after is not None:
+            windows.append((not_before, not_after))
+    return windows
+
+
 def _check_anchors(attestation: dict[str, Any], anchors: list[dict[str, Any]],
-                   issuer_pem: str, res: AttestationResult) -> tuple[bool, str]:
+                   issuer_pem: str, res: AttestationResult, *,
+                   issuers_v2: Optional[list[dict[str, Any]]] = None,
+                   issuers_v1: Optional[list[dict[str, Any]]] = None,
+                   ) -> tuple[bool, str]:
     """Cross-check against CogNEXUS-countersigned anchors.
 
     Anchors that fail their own signature are ignored, not trusted: forged
     anchors must not be able to fail a genuine attestation. Anchors that
     *cannot* be checked are counted separately and reported — never silently
     dropped, which would turn a missing dependency into a clean pass.
+
+    A v1 anchor is checked under *issuer_pem*; a hybrid anchor under the
+    certificate it names among *issuers_v2*, by both of that certificate's
+    keys.
+
+    An anchor also has to be signed while its issuing certificate was valid,
+    as the engine requires when an anchor arrives. One that was not is left
+    out and counted in a warning. *issuers_v1* are the root-signed v1 issuing
+    certificates, which say when *issuer_pem* was valid; a key that is in
+    none of them was handed over loose and has no window to be held to.
     """
     close_seq = _as_int(attestation.get("last_seq")) or 0
     open_seq = _as_int(attestation.get("first_seq")) or 0
@@ -673,14 +789,14 @@ def _check_anchors(attestation: dict[str, Any], anchors: list[dict[str, Any]],
                     roots_by_seq[seq] = entry.get("merkle_root")
 
     usable: list[tuple[datetime, dict[str, Any]]] = []
+    hybrid_unverifiable = 0
+    outside_validity = 0
     for anchor in anchors:
-        if not isinstance(anchor, dict) or anchor.get("format") != ANCHOR_FORMAT:
-            continue
-        if set(anchor) - ANCHOR_FIELDS:
-            continue
-        verdict = _verify_sig(anchor, issuer_pem)
+        verdict = _anchor_signed(anchor, issuer_pem, issuers_v2 or [])
         if verdict is None:
             res.anchors_unverifiable += 1
+            if anchor.get("format") == ANCHOR_FORMAT_V3 and _crypto_available():
+                hybrid_unverifiable += 1
             continue
         if verdict is not True:
             continue
@@ -689,11 +805,25 @@ def _check_anchors(attestation: dict[str, Any], anchors: list[dict[str, Any]],
         at = _parse_ts(anchor.get("anchored_at"))
         if at is None:
             continue
+        windows = _issuer_windows(anchor, issuer_pem, issuers_v2 or [], issuers_v1 or [])
+        if windows is not None and not any(
+                not_before <= at <= not_after for not_before, not_after in windows):
+            outside_validity += 1
+            continue
         usable.append((at, anchor))
 
-    if res.anchors_unverifiable:
+    if outside_validity:
         res.warnings.append(
-            f"{res.anchors_unverifiable} anchor(s) supplied but NOT checked — "
+            f"{outside_validity} anchor(s) left out — signed outside the validity "
+            "of the issuing certificate that signed them")
+    if hybrid_unverifiable:
+        res.warnings.append(
+            f"{hybrid_unverifiable} hybrid anchor(s) supplied but NOT checked — "
+            "the installed cryptography has no ML-DSA, so their signatures "
+            "could not be verified. Upgrade with: pip install -U 'artzain[verify]'")
+    if res.anchors_unverifiable - hybrid_unverifiable:
+        res.warnings.append(
+            f"{res.anchors_unverifiable - hybrid_unverifiable} anchor(s) supplied but NOT checked — "
             "cryptography is not installed, so the cross-check that bounds "
             "the count did not run. Install with: pip install 'artzain[verify]'")
 

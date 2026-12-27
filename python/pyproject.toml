@@ -63,9 +63,13 @@ artzain = "artzain.cli:main"
 # load_prompt_injection_config().
 yaml = ["pyyaml>=6.0"]
 
-# Required only for `artzain audit verify` Ed25519 signature checking. Leaf-hash,
+# Required only for `artzain audit verify` signature checking. Leaf-hash,
 # chain, and Merkle integrity verify with pure stdlib; signatures need this.
-verify = ["cryptography>=41"]
+# 48 is the first release with ML-DSA-87, which a hybrid certificate chain
+# carries beside Ed25519 (46 has no ML-DSA module; 47 has the module and a
+# backend that refuses the algorithm). An older library still checks every
+# Ed25519 signature and reports a hybrid chain as not checked.
+verify = ["cryptography>=48"]
 
 # Required only for `artzain policy keygen|sign` — Ed25519 keypair generation
 # and bundle signing happen client-side (private keys never leave your machine).
