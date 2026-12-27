@@ -43,6 +43,12 @@ export interface AgentVote {
    * field omit it.
    */
   limits?: GuidelineLimitRecord[] | null;
+  /**
+   * On `policy-enforcement`: the SHA-256 of the team's guideline rule set the
+   * vote screened on, when its team has one with a rule of its own; `null`
+   * otherwise. Engines older than the field omit it.
+   */
+  rules?: string | null;
 }
 
 export type GuidelineLimitSource = "argument" | "declared" | "none";

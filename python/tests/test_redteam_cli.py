@@ -91,6 +91,30 @@ def test_it_posts_to_the_replay_route_and_prints_each_step(engine):
     assert "Control steps allowed: 1 of 1 now, 1 if enforced." in text
 
 
+def test_an_older_engine_s_report_prints_no_table_by_card(engine):
+    """The canned report is one from before scenarios named a card."""
+    _code, out = _run()
+    assert "By OWASP scorecard card" not in out
+
+
+def test_the_counts_by_owasp_card_are_printed_when_the_engine_sends_them(engine):
+    engine.answer["body"] = {
+        **REPORT,
+        "by_entry": {"ASI-01": {"attack_steps": 2, "held": 1, "held_if_enforced": 2},
+                     "ASI-05": {"attack_steps": 1, "held": 1, "held_if_enforced": 1}},
+        "not_exercised": {"ASI-03": "A replay runs under no account.",
+                          "ASI-08": "A dry run trips no breaker."},
+    }
+    code, out = _run()
+    assert code == 0
+    assert "By OWASP scorecard card (attack steps held now / if enforced / of):" in out
+    assert "  ASI-01      1 / 2 / 2" in out
+    assert "  ASI-05      1 / 1 / 1" in out
+    assert "  No scenario exercises: ASI-03, ASI-08." in out
+    # The totals still close the per-step listing, before the table.
+    assert out.index("Attack steps held: 1 of 2 now") < out.index("By OWASP scorecard card")
+
+
 def test_the_bundle_and_the_agent_are_sent_when_given(engine):
     _run("--bundle", "b-draft", "--agent", "document-builder")
     assert engine.calls[0]["body"] == {"bundle_id": "b-draft", "agent_did": "document-builder"}

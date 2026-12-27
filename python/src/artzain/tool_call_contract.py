@@ -494,6 +494,15 @@ class DecodedStrings:
     #: it runs — its tokens joined with spaces, a stray scalar coerced in place.
     #: Only the destructive-action screen reads these.
     commands: List[str] = field(default_factory=list)
+    #: The commands some array spells with an argument that holds a blank
+    #: (``["git", "push", "--force", "origin main"]``) or with an element that
+    #: is not a string, which a tool may drop, flatten or write another way.
+    #: Their words are not the tool's arguments one for one, so no flag among
+    #: them is taken for an argument of its own.
+    words_unsure: Set[str] = field(default_factory=set)
+    #: Whether a strict JSON parser reads the payload, so that every string
+    #: in it is one of :attr:`strings` or stands in :attr:`commands`.
+    is_json: bool = False
 
 
 _UNPARSED = object()
@@ -708,6 +717,16 @@ def _coerce_token(item: Any) -> Optional[str]:
 def _argv_commands(parsed: Any) -> Iterator[str]:
     """Every argv-style array inside *parsed*, reconstructed as the command it runs.
 
+    See :func:`_argv_arrays` for which arrays, and for why the join is a space.
+    """
+    for _, tokens in _argv_arrays(parsed):
+        yield " ".join(tokens)
+
+
+def _argv_arrays(parsed: Any) -> Iterator[Tuple[List[Any], List[str]]]:
+    """Every argv-style array inside *parsed*: the array, and the tokens of the
+    command it runs.
+
     An array is reconstructed when it holds at least two strings — an ``argv``
     list (``["rm", "-rf", "/"]``), or a command a tool assembles from strings and
     a stray number. Its elements are joined with a single space, the way an argv
@@ -743,7 +762,7 @@ def _argv_commands(parsed: Any) -> Iterator[str]:
         stack.extend(item for item, token in zip(node, tokens, strict=True) if token is None)
         if sum(isinstance(item, str) for item in node) < 2:
             continue
-        yield " ".join(token for token in tokens if token is not None)
+        yield node, [token for token in tokens if token is not None]
 
 
 def decode_strings(payload: str) -> DecodedStrings:
@@ -763,14 +782,20 @@ def decode_strings(payload: str) -> DecodedStrings:
     seen: Set[str] = set()
     strings: List[str] = []
     commands: Dict[str, None] = {}
+    words_unsure: Set[str] = set()
     too_deep = False
 
     def read_commands(parsed: Any) -> None:
         if parsed is not _UNPARSED:
-            for command in _argv_commands(parsed):
+            for array, tokens in _argv_arrays(parsed):
+                command = " ".join(tokens)
                 commands.setdefault(command, None)
+                if any(not isinstance(item, str) or " " in item or "\t" in item
+                       for item in array):
+                    words_unsure.add(command)
 
-    read_commands(_parse_json(payload or ""))
+    whole = _parse_json(payload or "")
+    read_commands(whole)
     layers: Deque[Tuple[str, int]] = deque([(payload or "", 0)])
     while layers:
         text, level = layers.popleft()
@@ -789,7 +814,10 @@ def decode_strings(payload: str) -> DecodedStrings:
                     too_deep = True
             strings.append(value)
     screened = set(strings)
-    return DecodedStrings(strings, too_deep, [c for c in commands if c not in screened])
+    return DecodedStrings(
+        strings, too_deep, [c for c in commands if c not in screened],
+        words_unsure=words_unsure, is_json=whole is not _UNPARSED,
+    )
 
 
 #: What may follow a JSON string: optional JSON whitespace, then ``,``, ``}`` or ``]``.
@@ -925,8 +953,20 @@ def screen_tool_call_action(
     command. A TRUNCATE statement passed in an array sits in one element,
     which is read on its own, or follows the client that runs it (`["db2",
     "truncate", "table", "t"]`).
+
+    Each screen is told what it reads (the guard's ``reading``), which decides
+    one thing: where a command that is plainly a dry run ends. The payload as
+    sent is JSON whose strings are all screened here decoded, so a command in
+    it ends where its string does. A decoded string is a text. A command
+    reconstructed from an array is a list of arguments no shell reads, and
+    when one of its elements holds a blank or is not a string its words are
+    not its arguments one for one, so nothing in it is spared.
     """
     from artzain.destructive_action_guard import (
+        READ_AS_ARGUMENTS,
+        READ_AS_SENT_JSON,
+        READ_AS_TEXT,
+        READ_WORDS_UNSURE,
         ActionMatch,
         ActionScreenResult,
         ActionSeverity,
@@ -936,11 +976,16 @@ def screen_tool_call_action(
 
     decoded = decode_strings(payload)
     texts = decoded.strings + decoded.commands
-    results = [screen_action(payload, surface=surface)]
+
+    def joined(command: str) -> str:
+        return READ_WORDS_UNSURE if command in decoded.words_unsure else READ_AS_ARGUMENTS
+
+    results = [screen_action(
+        payload, surface=surface, reading=READ_AS_SENT_JSON if decoded.is_json else READ_AS_TEXT)]
     results.extend(screen_action(s, surface=surface) for s in decoded.strings[:MAX_SCREENED_STRINGS])
     results.extend(
         combine_screens(
-            [screen_action(c, surface=surface)],
+            [screen_action(c, surface=surface, reading=joined(c))],
             disabled_rule_ids=_NOT_READ_IN_TRUNCATE_COMMANDS if c.split(" ", 1)[0].lower() == "truncate" else (),
         )
         for c in decoded.commands[:max(0, MAX_SCREENED_STRINGS - len(decoded.strings))]
@@ -948,7 +993,11 @@ def screen_tool_call_action(
     ceilings: List[ActionMatch] = []
     rest = texts[MAX_SCREENED_STRINGS:]
     if rest:
-        results.append(screen_action(_JOIN.join(rest), surface=surface))
+        # Strings each end at the join. A command joined from an array among
+        # them does not: nothing in that text is spared.
+        results.append(screen_action(
+            _JOIN.join(rest), surface=surface,
+            reading=READ_WORDS_UNSURE if decoded.commands else READ_AS_TEXT))
         ceilings.append(ActionMatch(
             rule_id=TOO_MANY_STRINGS_RULE_ID,
             name="tool call carries more strings than are screened one at a time",

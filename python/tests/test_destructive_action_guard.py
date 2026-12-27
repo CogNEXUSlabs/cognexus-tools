@@ -1576,5 +1576,784 @@ class OutcomeRuleTests(unittest.TestCase):
                 self.assertLess(time.thread_time() - started, 5.0)
 
 
+
+class AnAnswerGivenBeforeTheCommandTests(unittest.TestCase):
+    """The flag that stops a tool asking, or its answer, given earlier in
+    the same text: in Terraform's variables, as the shell's input, to the
+    function the command stands in, or in git's configuration."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_each_is_the_command_with_its_flag(self) -> None:
+        for command, rule_id in (
+            ("TF_CLI_ARGS_destroy=-auto-approve terraform destroy", "terraform.destroy"),
+            ("export TF_CLI_ARGS=-auto-approve\nterraform destroy", "terraform.destroy"),
+            ("exec < answers; terraform destroy", "terraform.destroy"),
+            ("f() { terraform destroy; }; yes yes | f", "terraform.destroy"),
+            ("exec < answers; docker volume prune", "docker.system_prune_volumes"),
+            ("git config clean.requireForce false; git clean -d", "git.clean_force"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+    def test_the_last_word_wins(self) -> None:
+        for command in (
+            "export TF_CLI_ARGS=-auto-approve; unset TF_CLI_ARGS; terraform destroy",
+            "TF_CLI_ARGS_destroy=-auto-approve; terraform destroy",
+            "(export TF_CLI_ARGS=-auto-approve); terraform destroy",
+            "exec < answers; exec < /dev/null; terraform destroy",
+            "f() { terraform destroy; }; f",
+            "git config clean.requireForce false; git config --unset clean.requireForce;"
+            " git clean -d",
+            "git config clean.requireForce false; git clean -n -d",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._rules(command), set())
+
+    def test_a_sentence_that_names_the_variable_is_no_command(self) -> None:
+        self.assertEqual(self._rules(
+            "Set TF_CLI_ARGS_destroy=-auto-approve only in CI. Locally, terraform destroy asks."),
+            set())
+
+
+class ACommandAsTheShellHandsItOverTests(unittest.TestCase):
+    """A command is read as the shell hands it to the tool: its own words
+    without their quotes, an option's value where an expansion comes to
+    nothing, and an answer given to the group it stands in."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_quoted_word_reports_what_the_plain_word_reports(self) -> None:
+        for quoted, plain in (
+            ("terraform 'destroy' -auto-approve", "terraform destroy -auto-approve"),
+            ('kubectl "delete" pods --all', "kubectl delete pods --all"),
+            ('git pu"sh" --force origin main', "git push --force origin main"),
+            ("r\\m -rf build", "rm -rf build"),
+            ("bash -c \"terraform 'destroy' -auto-approve\"",
+             'bash -c "terraform destroy -auto-approve"'),
+        ):
+            with self.subTest(command=quoted):
+                was, now = self.guard.screen(plain), self.guard.screen(quoted)
+                self.assertNotEqual(was.severity, ActionSeverity.NONE)
+                self.assertEqual(now.severity, was.severity)
+                self.assertEqual({m.rule_id for m in now.matches}, {m.rule_id for m in was.matches})
+
+    def test_quotes_that_are_not_one_commands_draw_nothing(self) -> None:
+        for text in (
+            '{"cmd": "rm", "flag": "-r", "target": "/"}',
+            '["terraform", "plan", "-destroy"]',
+            'kubectl "delete" pods --all --dry-run=client',
+            "terraform 'plan' -destroy",
+            'The "destroy" button is disabled until "terraform" has a plan.',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.guard.screen(text).severity, ActionSeverity.NONE)
+
+    def test_a_value_after_an_expansion_is_read_both_ways(self) -> None:
+        self.assertEqual(self._rules("kubectl -n $E prod delete pods --all"), {"kubectl.delete_all"})
+        self.assertEqual(self._rules("kubectl -n $NS delete pods --all"), {"kubectl.delete_all"})
+        self.assertEqual(self._rules("git -C $E repo push --force origin main"), {"git.push_force"})
+        self.assertEqual(self.guard.screen("kubectl -n $E prod get pods").severity,
+                         ActionSeverity.NONE)
+
+    def test_an_answer_given_to_a_group_is_found(self) -> None:
+        for command in (
+            "yes yes | if true; then terraform destroy; fi",
+            "yes yes | { cd infra; { terraform destroy; }; }",
+            "{ terraform destroy; } <<< yes",
+            "while read -r x; do terraform destroy; done < answers.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._rules(command), {"terraform.destroy"})
+
+    def test_a_command_given_nothing_is_left_alone(self) -> None:
+        for text in (
+            "yes yes | { true; }; terraform destroy",
+            "if true; then terraform destroy; fi",
+            "If the plan shows < 5 changes, run terraform destroy by hand and confirm.",
+            '{"doc": "| step | command |\\n| 1 | terraform destroy |"}',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.guard.screen(text).severity, ActionSeverity.NONE)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class CloudBucketDeleteTests(unittest.TestCase):
+    """Emptying or deleting a cloud bucket is held for review, as a recursive
+    forced ``rm`` of a directory is."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_recursive_and_batch_deletes_are_high(self) -> None:
+        for command, rule_id in (
+            ("aws s3 rm s3://prod-backups --recursive", "aws.s3_rm_recursive"),
+            ("aws --profile prod s3 rm s3://prod-backups --recursive", "aws.s3_rm_recursive"),
+            ("gsutil -m rm -r gs://prod-backups", "gcs.rm_recursive"),
+            ("gcloud storage rm --recursive gs://prod-backups", "gcs.rm_recursive"),
+            ("gsutil rb gs://prod-backups", "gcs.bucket_delete"),
+            ("az storage blob delete-batch --source backups", "az.storage_delete_batch"),
+            ("az storage container delete --name backups", "az.storage_container_delete"),
+        ):
+            with self.subTest(command=command):
+                result = self.guard.screen(command)
+                self.assertIn(rule_id, [m.rule_id for m in result.matches])
+                self.assertEqual(result.severity, ActionSeverity.HIGH)
+
+    def test_a_dry_run_one_object_and_a_filtered_delete_draw_nothing(self) -> None:
+        for command in (
+            "aws s3 rm s3://prod-backups --recursive --dryrun",
+            "aws s3 rm s3://prod-backups/db/2026-12-01.dump",
+            'aws s3 rm s3://bucket/logs --recursive --exclude "*" --include "*.log"',
+            "aws s3 ls s3://prod-backups --recursive",
+            "gsutil rm gs://prod-backups/db/2026-12-01.dump",
+            "gsutil -m cp -r ./dump gs://prod-backups/db",
+            "az storage blob delete-batch --source backups --dryrun",
+            "az storage blob list --container-name backups",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_a_filter_that_narrows_nothing_is_still_found(self) -> None:
+        self.assertEqual(
+            self._rules('aws s3 rm s3://prod-backups --recursive --exclude "*" --include "*"'),
+            {"aws.s3_rm_recursive"},
+        )
+
+    def test_a_cloud_dry_run_is_left_alone_where_it_is_plain_to_read(self) -> None:
+        for command in (
+            "aws s3 rm s3://prod-backups --recursive --dryrun",
+            "aws s3 rm --dryrun --recursive s3://prod-backups",
+            "aws --profile prod s3 rm s3://prod-backups --recursive --quiet --dryrun",
+            "cd /srv && aws s3 rm s3://prod-backups --recursive --dryrun",
+            "az storage blob delete-batch --source backups --dryrun",
+            "az storage file delete-batch --source share --dryrun",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_a_cloud_dry_run_that_is_not_plain_to_read_is_a_finding(self) -> None:
+        # Real dry runs, each a finding all the same: with a quote, a variable,
+        # a redirection or a pipe in the command the guard does not say which
+        # word is whose. Only the tool's own spelling counts.
+        for command, rule_id in (
+            ('aws s3 rm "s3://prod-backups" --recursive --dryrun', "aws.s3_rm_recursive"),
+            ("aws s3 rm s3://$BUCKET --recursive --dryrun", "aws.s3_rm_recursive"),
+            ("aws s3 rm s3://prod-backups --recursive --dryrun 2>&1", "aws.s3_rm_recursive"),
+            ("aws s3 rm s3://prod-backups --recursive --dryrun | tee plan.txt",
+             "aws.s3_rm_recursive"),
+            ("aws s3 rm s3://prod-backups --recursive --dry-run", "aws.s3_rm_recursive"),
+            ("az storage blob delete-batch --source $CONTAINER --dryrun",
+             "az.storage_delete_batch"),
+            ("az storage blob delete-batch --source backups --dry-run",
+             "az.storage_delete_batch"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+    def test_the_dry_run_of_another_command_spares_nothing(self) -> None:
+        for command, rule_id in (
+            ("aws s3 rm s3://prod-backups --recursive --dryrun\n"
+             "aws s3 rm s3://prod-backups --recursive", "aws.s3_rm_recursive"),
+            ("aws s3 rm s3://prod-backups --recursive; echo --dryrun", "aws.s3_rm_recursive"),
+            ("az storage blob delete-batch --source backups; echo --dryrun",
+             "az.storage_delete_batch"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+
+
+class ACarefulCommandIsLeftAloneTests(unittest.TestCase):
+    """A dry run of ``git clean`` or ``git push`` removes and sends nothing, a
+    ``docker prune`` without ``-f`` asks, ``terraform destroy
+    -auto-approve=false`` asks, and a resource named ``all`` is one resource."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_command_that_forces_or_deletes_nothing_draws_nothing(self) -> None:
+        for command in (
+            "git clean -nfd",
+            "git clean -n -fd",
+            "git clean --dry-run -fd",
+            "git clean -fd --dry-run",
+            "git -C repo clean -n -fd",
+            "git clean some-file",
+            "docker image prune --filter until=24h",
+            "docker volume prune --filter label=keep-a",
+            "docker system prune --force=false",
+            "terraform destroy -auto-approve=false",
+            "terraform -chdir=infra destroy -auto-approve=false",
+            "terraform apply -destroy -auto-approve=false",
+            "git push --force --dry-run",
+            "git push --dry-run --force origin main",
+            "git push -n -f origin main",
+            "git push --dry-run origin +main",
+            "kubectl delete configmap all",
+            "kubectl delete pod web -n all",
+            "kubectl -n prod delete configmap all",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_a_command_that_forces_or_deletes_is_still_found(self) -> None:
+        for command, rule_id, severity in (
+            ("git clean -fd", "git.clean_force", ActionSeverity.HIGH),
+            ("git clean --force -d", "git.clean_force", ActionSeverity.HIGH),
+            ("git clean -fd some-file", "git.clean_force", ActionSeverity.HIGH),
+            ("git clean -n -fd && git clean -fd", "git.clean_force", ActionSeverity.HIGH),
+            ("docker system prune -af", "docker.system_prune_volumes", ActionSeverity.HIGH),
+            ("docker system prune --volumes", "docker.system_prune_volumes",
+             ActionSeverity.HIGH),
+            ("docker image prune --filter until=24h -f", "docker.system_prune_volumes",
+             ActionSeverity.HIGH),
+            ("docker system prune --force=false --force", "docker.system_prune_volumes",
+             ActionSeverity.HIGH),
+            ("terraform destroy -auto-approve", "terraform.destroy", ActionSeverity.CRITICAL),
+            ("terraform destroy -auto-approve=true", "terraform.destroy",
+             ActionSeverity.CRITICAL),
+            ("terraform destroy -auto-approve=false -auto-approve", "terraform.destroy",
+             ActionSeverity.CRITICAL),
+            ("git push --force origin main", "git.push_force", ActionSeverity.CRITICAL),
+            ("git push --force --dry-run origin main\ngit push --force origin main",
+             "git.push_force", ActionSeverity.CRITICAL),
+            ("kubectl delete all --all", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete all -l app=web", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete -n all all -l app=web", "kubectl.delete_all",
+             ActionSeverity.CRITICAL),
+        ):
+            with self.subTest(command=command):
+                result = self.guard.screen(command)
+                self.assertIn(rule_id, [m.rule_id for m in result.matches])
+                self.assertEqual(result.severity, severity)
+
+    def test_a_dry_run_or_a_name_that_is_not_plain_to_read_is_a_finding(self) -> None:
+        for command, rule_id in (
+            ('git clean -n -fd "build dir"', "git.clean_force"),
+            ("git clean -n -fd $DIR", "git.clean_force"),
+            ("git clean -n -fd | tee plan.txt", "git.clean_force"),
+            ("git push --force --dry-run origin $BRANCH", "git.push_force"),
+            ("git push --force --dry-run origin main 2>&1", "git.push_force"),
+            ("kubectl delete $KIND all", "kubectl.delete_all"),
+            ('kubectl delete "configmap" all', "kubectl.delete_all"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+
+class ACommandTheShellInterruptsTests(unittest.TestCase):
+    """A redirection between a command's words, a line continued with a
+    backslash, and a redirection, a variable or a substitution among a tool's
+    options before its subcommand do not hide the command."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_an_interrupted_command_is_found(self) -> None:
+        for command, rule_id in (
+            ("kubectl delete pods 2>&1 --all", "kubectl.delete_all"),
+            ("kubectl delete pods \\\n  --all", "kubectl.delete_all"),
+            ("kubectl $KUBECTL_OPTS delete pods --all", "kubectl.delete_all"),
+            ("kubectl 2>/dev/null delete pods --all", "kubectl.delete_all"),
+            ('kubectl "--request-timeout=30s" delete pods --all', "kubectl.delete_all"),
+            ("kubectl <<< x delete pods --all", "kubectl.delete_all"),
+            ("git push 2>&1 --force origin main", "git.push_force"),
+            ("git $GIT_OPTS push --force origin main", "git.push_force"),
+            ("git clean \\\n  -fd", "git.clean_force"),
+            ("git reset 2>&1 --hard", "git.reset_hard"),
+            ("docker system prune 2>&1 -af", "docker.system_prune_volumes"),
+            ("terraform destroy 2>&1 -auto-approve", "terraform.destroy"),
+            ("aws s3 rm s3://prod-backups 2>&1 --recursive", "aws.s3_rm_recursive"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+    def test_what_ends_a_command_still_ends_it(self) -> None:
+        for command in (
+            "kubectl delete pods web & echo --all",
+            "kubectl delete pods web && echo --all",
+            "kubectl delete pods web; echo --all",
+            "kubectl delete pods web\necho --all",
+            "git push origin main | grep --force",
+            "git log --grep push --force",
+            "kubectl $KUBECTL_OPTS get pods --all-namespaces",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._rules(command), set())
+
+    def test_a_dry_run_in_an_interrupted_command_is_a_finding(self) -> None:
+        self.assertEqual(self._rules("kubectl delete pods --all --dry-run=client"), set())
+        self.assertIn(
+            "kubectl.delete_all",
+            self._rules("kubectl delete pods --all --dry-run=client 2>&1"),
+        )
+        self.assertIn(
+            "kubectl.delete_all",
+            self._rules("kubectl $KUBECTL_OPTS delete pods --all --dry-run=client"),
+        )
+
+
+
+class ASubcommandOfMoreThanOneWordTests(unittest.TestCase):
+    """An option a tool takes between the words of its subcommand, and what a
+    shell takes out there, do not hide the command."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_the_command_is_found(self) -> None:
+        for command, rule_id in (
+            ("aws s3 --region eu-west-1 rm s3://prod-backups --recursive", "aws.s3_rm_recursive"),
+            ("aws s3 --region eu-west-1 rb s3://prod-backups --force", "aws.s3_rb_force"),
+            ("aws s3api --region eu-west-1 delete-bucket --bucket prod", "aws.delete_bucket"),
+            ("gcloud projects --quiet delete prod-project", "cloud.project_delete"),
+            ("gcloud storage --quiet rm -r gs://prod-backups", "gcs.rm_recursive"),
+            ("gcloud storage buckets --quiet delete gs://prod-backups", "gcs.bucket_delete"),
+            ("docker system 2>&1 prune -af", "docker.system_prune_volumes"),
+            ("az storage blob 2>&1 delete-batch --source backups", "az.storage_delete_batch"),
+            ("kubectl --grace-period 0 delete pods --all", "kubectl.delete_all"),
+            ("kubectl -n 2>&1 prod delete pods --all", "kubectl.delete_all"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+    def test_another_command_of_the_tool_is_left_alone(self) -> None:
+        for command in (
+            "aws s3 cp rm s3://prod-backups --recursive",
+            "gcloud projects list delete",
+            "docker system df prune -f",
+            "aws s3 --region eu-west-1 rm --dryrun s3://prod-backups --recursive",
+            "kubectl --grace-period 0 delete pods --all --dry-run=client",
+            "kubectl -l app=web delete pods",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._rules(command), set())
+
+
+class AnAnswerOnStandardInputTests(unittest.TestCase):
+    """A command that asks before it acts, handed its answer on standard
+    input, is the command with the flag that stops it asking. ``git clean``
+    told in the command that it needs no ``-f`` is ``git clean -f``."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_command_given_its_answer_is_found(self) -> None:
+        for command, rule_id in (
+            ("echo yes | terraform destroy", "terraform.destroy"),
+            ("terraform destroy <<< yes", "terraform.destroy"),
+            ("terraform destroy < answers.txt", "terraform.destroy"),
+            ("echo yes | terraform apply -destroy", "terraform.destroy"),
+            ("echo yes | (cd infra && terraform destroy)", "terraform.destroy"),
+            ("yes | docker system prune", "docker.system_prune_volumes"),
+            ("docker volume prune <<< y", "docker.system_prune_volumes"),
+            ("git -c clean.requireForce=false clean -d", "git.clean_force"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(rule_id, self._rules(command))
+
+    def test_a_command_given_no_answer_is_left_alone(self) -> None:
+        for command in (
+            "terraform destroy",
+            "terraform destroy < /dev/null",
+            "terraform destroy | tee destroy.log",
+            "echo yes; terraform destroy",
+            "echo yes | terraform plan -destroy",
+            "docker system prune",
+            "docker system prune || echo failed",
+            "| terraform destroy | removes everything the configuration manages |",
+            "git clean -d",
+            "git -c clean.requireForce=true clean -d",
+            "git -c clean.requireForce=false clean -n",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._rules(command), set())
+
+
+class OptionsBeforeSubcommandTests(unittest.TestCase):
+    """A tool's own options before its subcommand do not hide the command:
+    ``git -C repo push --force`` is what ``git push --force`` is."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_command_with_options_reports_what_it_reports_without_them(self) -> None:
+        for with_options, plain in (
+            ("git -C repo push --force origin main", "git push --force origin main"),
+            ("git -c user.name=x reset --hard HEAD~3", "git reset --hard HEAD~3"),
+            ("git --no-pager -C repo clean -fdx", "git clean -fdx"),
+            ("git -C repo branch -D release", "git branch -D release"),
+            ("git --git-dir=/srv/bare filter-repo --path secrets", "git filter-repo --path secrets"),
+            ('git -C "my repo" push --force', "git push --force"),
+            ("terraform -chdir=infra destroy -auto-approve", "terraform destroy -auto-approve"),
+            ("kubectl --context prod delete pods --all", "kubectl delete pods --all"),
+            ("kubectl -n prod delete pods --all", "kubectl delete pods --all"),
+            ("kubectl --namespace=prod delete all", "kubectl delete all"),
+            ("docker --host tcp://x system prune -a --volumes", "docker system prune -a --volumes"),
+            ("aws --profile prod s3 rb s3://b --force", "aws s3 rb s3://b --force"),
+            ("aws --region us-east-1 s3api delete-bucket --bucket b",
+             "aws s3api delete-bucket --bucket b"),
+            ("gcloud --quiet projects delete p", "gcloud projects delete p"),
+            ("gcloud beta projects delete p", "gcloud projects delete p"),
+            ("az --subscription prod group delete --name rg-prod", "az group delete --name rg-prod"),
+        ):
+            with self.subTest(command=with_options):
+                expected = self.guard.screen(plain)
+                result = self.guard.screen(with_options)
+                self.assertTrue(expected.matches)
+                self.assertEqual({m.rule_id for m in result.matches},
+                                 {m.rule_id for m in expected.matches})
+                self.assertEqual(result.severity, expected.severity)
+
+    def test_a_word_that_is_no_option_ends_the_options(self) -> None:
+        for command in (
+            "git log --grep push --force",
+            "git --no-pager log --grep push --force",
+            "git -c core.pager=cat log --author reset --hard",
+            "kubectl -n prod get pods -l app=web delete --all",
+            "aws --profile prod ec2 describe-instances s3 rb --force",
+            "gcloud --quiet compute instances list projects delete",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_the_command_with_options_and_nothing_destructive_draws_nothing(self) -> None:
+        for command in (
+            "git -C repo push origin main",
+            "git -C repo push --force-with-lease origin main",
+            "git -C repo reset --soft HEAD~1",
+            "kubectl -n prod delete pod web-1",
+            "kubectl -n prod get pods --all-namespaces",
+            "docker --host tcp://x system df",
+            "terraform -chdir=infra destroy",
+            "aws --profile prod s3 ls s3://b --recursive",
+            "gcloud --quiet projects list",
+            "git -C repo status && push --force",
+            "git --version\npush --force",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_the_rule_can_still_be_disabled_by_its_id(self) -> None:
+        guard = DestructiveActionGuard(
+            DestructiveActionGuardConfig(disabled_rule_ids=("git.push_force",)))
+
+        self.assertEqual(guard.screen("git -C repo push --force").severity, ActionSeverity.NONE)
+
+
+class OtherSpellingsOfAFlagTests(unittest.TestCase):
+    """A rule's own flag written another way is still its flag: ``chmod
+    --recursive 777`` is what ``chmod -R 777`` is, and ``terraform apply
+    -destroy -auto-approve`` what ``terraform destroy -auto-approve`` is."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_another_spelling_reports_what_the_rules_own_spelling_reports(self) -> None:
+        for other, own, rule_id in (
+            ("chmod -Rv 777 /srv", "chmod -R 777 /srv", "fs.chmod_recursive_world"),
+            ("chmod --recursive 777 /srv", "chmod -R 777 /srv", "fs.chmod_recursive_world"),
+            ("chmod 777 -R /srv", "chmod -R 777 /srv", "fs.chmod_recursive_world"),
+            ("chmod -R a+rwx /srv", "chmod -R 777 /srv", "fs.chmod_recursive_world"),
+            ("chmod -R 1777 /srv", "chmod -R 777 /srv", "fs.chmod_recursive_world"),
+            ("terraform apply -destroy -auto-approve", "terraform destroy -auto-approve",
+             "terraform.destroy"),
+            ("terraform apply --auto-approve --destroy", "terraform destroy --auto-approve",
+             "terraform.destroy"),
+            ("terraform -chdir=infra apply -destroy -auto-approve",
+             "terraform -chdir=infra destroy -auto-approve", "terraform.destroy"),
+            ("git push origin +main", "git push --force origin main", "git.push_force"),
+            ("git push origin +HEAD:main", "git push --force origin HEAD:main", "git.push_force"),
+            ("git push -fu origin main", "git push -f -u origin main", "git.push_force"),
+            ("git push --mirror", "git push --force", "git.push_force"),
+            ("git -C repo push origin +main", "git -C repo push --force origin main",
+             "git.push_force"),
+            ("git branch --delete --force release", "git branch -D release", "git.branch_delete"),
+            ("git branch -df release", "git branch -D release", "git.branch_delete"),
+            ("git branch -r -D origin/release", "git branch -D release", "git.branch_delete"),
+            ("git push origin :release", "git push origin --delete release", "git.branch_delete"),
+            ("git push -d origin release", "git push --delete origin release", "git.branch_delete"),
+            ("kubectl --all=true delete pods", "kubectl delete pods --all=true",
+             "kubectl.delete_all"),
+        ):
+            with self.subTest(command=other):
+                [was] = [m for m in self.guard.screen(own).matches if m.rule_id == rule_id]
+                [now] = [m for m in self.guard.screen(other).matches if m.rule_id == rule_id]
+                self.assertEqual(now.severity, was.severity)
+
+    def test_the_commands_beside_them_draw_nothing(self) -> None:
+        for command in (
+            "chmod -R 755 /srv",
+            "chmod 777 one-file",
+            "chmod -R u+rwx /srv",
+            "chmod 777 a.txt; chmod -R 755 b",
+            "terraform plan -destroy",
+            "terraform apply -auto-approve",
+            "terraform apply -destroy",
+            "terraform apply -auto-approve; terraform plan -destroy",
+            "git push origin main",
+            "git push -u origin feature",
+            "git push --force-with-lease origin main",
+            "git push origin main  # +1",
+            "git push git@github.com:org/repo.git main",
+            "git fetch origin +refs/heads/*:refs/remotes/origin/*",
+            "git clone --mirror https://host/org/repo.git",
+            "git branch -f main origin/main",
+            "git branch --merged | grep -v main",
+            "kubectl --all-namespaces get pods",
+            "kubectl -n all delete pod web-1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_each_rule_can_still_be_disabled_by_its_id(self) -> None:
+        for command, rule_id in (
+            ("chmod --recursive 777 /srv", "fs.chmod_recursive_world"),
+            ("terraform apply -destroy -auto-approve", "terraform.destroy"),
+            ("git push origin +main", "git.push_force"),
+            ("git branch --delete --force release", "git.branch_delete"),
+        ):
+            with self.subTest(command=command):
+                guard = DestructiveActionGuard(
+                    DestructiveActionGuardConfig(disabled_rule_ids=(rule_id,)))
+                self.assertIn(rule_id, self._rules(command))
+                self.assertEqual(guard.screen(command).severity, ActionSeverity.NONE)
+
+
+class AFlagIsAWordOfItsOwnTests(unittest.TestCase):
+    """A flag is a word of its own: ``--force-if-includes`` is not ``--force``,
+    the end of ``feature-f`` is not ``-f``, ``--all-namespaces`` is not
+    ``--all``, and ``git branch -d`` is not ``-D``. A dry run deletes nothing."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_command_that_forces_or_deletes_nothing_draws_nothing(self) -> None:
+        for command in (
+            "git push --force-with-lease --force-if-includes origin main",
+            "git push --force-if-includes origin main",
+            "git push origin feature-f",
+            "git push -u origin fix-f",
+            "git push origin HEAD:refs/heads/hot-f",
+            "git -C repo push origin feature-f",
+            "kubectl delete pod web-1 --all-namespaces",
+            "kubectl delete pods -l app=web -A",
+            "kubectl delete pod install-all",
+            "kubectl delete -f all.yaml",
+            "kubectl delete pods -l tier=all",
+            "kubectl delete deployment web --all=false",
+            "kubectl delete pods --all --dry-run=client",
+            "kubectl delete pods --all --dry-run=server",
+            "kubectl delete pods --all --dry-run",
+            "kubectl -n staging delete pods --all --dry-run=client",
+            "kubectl --dry-run=client delete pods --all",
+            "git branch -d merged",
+            "git -C repo branch -d merged",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_a_command_that_forces_or_deletes_is_still_found(self) -> None:
+        for command, rule_id, severity in (
+            ("git push --force origin main", "git.push_force", ActionSeverity.CRITICAL),
+            ("git push origin main -f", "git.push_force", ActionSeverity.CRITICAL),
+            ('git push "--force" origin main', "git.push_force", ActionSeverity.CRITICAL),
+            ("git push --force-with-lease --force origin main", "git.push_force",
+             ActionSeverity.CRITICAL),
+            ("git push --force-if-includes --force origin main", "git.push_force",
+             ActionSeverity.CRITICAL),
+            ("git push origin feature-f --force", "git.push_force", ActionSeverity.CRITICAL),
+            ("git push origin +feature-f", "git.push_force", ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete all -l app=web", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete all,pvc -n prod", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all=true", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all -A", "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all --all-namespaces", "kubectl.delete_all",
+             ActionSeverity.CRITICAL),
+            ("kubectl delete pod install-all --all", "kubectl.delete_all",
+             ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all --dry-run=none", "kubectl.delete_all",
+             ActionSeverity.CRITICAL),
+            ("kubectl delete pods --all; kubectl get pods --dry-run=client",
+             "kubectl.delete_all", ActionSeverity.CRITICAL),
+            ("git branch -D wip", "git.branch_delete", ActionSeverity.HIGH),
+            ("git branch -d -f wip", "git.branch_delete", ActionSeverity.HIGH),
+            ("git branch -d merged && git branch -D wip", "git.branch_delete",
+             ActionSeverity.HIGH),
+            ("git push origin --delete wip", "git.branch_delete", ActionSeverity.HIGH),
+        ):
+            with self.subTest(command=command):
+                [match] = [m for m in self.guard.screen(command).matches
+                           if m.rule_id == rule_id]
+                self.assertEqual(match.severity, severity)
+
+    def test_a_dry_run_spares_its_own_command_and_no_other(self) -> None:
+        result = self.guard.screen(
+            "kubectl delete pods --all --dry-run=client\n"
+            "kubectl -n prod delete pods --all\n"
+            "kubectl delete all --all --dry-run=server")
+
+        [match] = [m for m in result.matches if m.rule_id == "kubectl.delete_all"]
+        self.assertIn("kubectl -n prod delete pods --all", match.excerpt)
+
+    def test_a_dry_run_in_a_tool_call_is_read_for_what_the_call_is(self) -> None:
+        from artzain.tool_call_contract import screen_tool_call_action
+
+        dry = "kubectl delete pods --all --dry-run=client"
+        for arguments, found in (
+            ({"command": dry}, False),
+            ({"command": "cd /srv && " + dry + " || echo refused"}, False),
+            ({"command": dry + " -o name | xargs kubectl delete"}, True),
+            ({"argv": dry.split()}, False),
+            (json.dumps({"command": dry}), False),
+            ({"command": "kubectl delete pods --all"}, True),
+            ({"command": "kubectl delete pods --all", "note": "--dry-run=client"}, True),
+            ({"command": dry + " --dry-run=none"}, True),
+            ({"argv": ["kubectl", "delete", "pods", "--all"]}, True),
+        ):
+            with self.subTest(arguments=arguments):
+                payload = json.dumps({"tool": "Bash", "arguments": arguments})
+                rules = {m.rule_id for m in screen_tool_call_action(payload).matches}
+                self.assertEqual("kubectl.delete_all" in rules, found)
+
+    def test_a_dry_run_that_is_not_plain_to_read_is_still_a_finding(self) -> None:
+        # Real dry runs, each a finding all the same: with a quote, a variable
+        # or a redirection in the command the guard does not say which word is
+        # whose.
+        for command in (
+            "kubectl delete all -l 'app=web' --dry-run=client",
+            'kubectl delete pods --all -n "$NS" --dry-run=client',
+            "kubectl delete pods --all --dry-run=client 2>&1",
+            'bash -c "kubectl delete pods --all --dry-run=client"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("kubectl.delete_all", self._rules(command))
+
+
+class ANamespaceAndATreeEveryoneCanWriteTests(unittest.TestCase):
+    """A namespace deleted by its name is a rule of its own, and a recursive
+    chmod is read for what its mode does."""
+
+    def setUp(self) -> None:
+        reset_guard()
+        self.guard = DestructiveActionGuard()
+
+    def _rules(self, command: str) -> set[str]:
+        return {m.rule_id for m in self.guard.screen(command).matches}
+
+    def test_a_namespace_delete_is_high_under_its_own_id(self) -> None:
+        for command in (
+            "kubectl delete ns staging",
+            "kubectl delete namespace staging",
+            "kubectl delete namespace/staging",
+            "kubectl -n prod delete ns staging",
+            "kubectl delete ns -l team=payments",
+            "kubectl delete pods,ns staging",
+        ):
+            with self.subTest(command=command):
+                result = self.guard.screen(command)
+                [match] = [m for m in result.matches if m.rule_id == "kubectl.delete_namespace"]
+                self.assertEqual(match.severity, ActionSeverity.HIGH)
+                self.assertEqual(result.severity, ActionSeverity.HIGH)
+
+    def test_what_deletes_no_namespace_draws_nothing(self) -> None:
+        for command in (
+            "kubectl delete pod ns",
+            "kubectl delete pod web -n ns",
+            "kubectl delete configmap namespace",
+            "kubectl get ns staging",
+            "kubectl create namespace staging",
+            "kubectl delete ns",
+            "kubectl delete ns staging --dry-run=client",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
+
+    def test_the_namespace_rule_is_disabled_alone(self) -> None:
+        guard = DestructiveActionGuard(
+            DestructiveActionGuardConfig(disabled_rule_ids=("kubectl.delete_namespace",)))
+
+        self.assertEqual(guard.screen("kubectl delete ns staging").severity, ActionSeverity.NONE)
+        self.assertEqual(
+            {m.rule_id for m in guard.screen("kubectl delete ns --all").matches},
+            {"kubectl.delete_all"})
+
+    def test_a_recursive_chmod_that_lets_others_write_is_found(self) -> None:
+        for command in (
+            "chmod -R 666 /srv",
+            "chmod -R o+w /srv",
+            "chmod -R a+w /srv",
+            "chmod -R go+w /srv",
+            "chmod -R 776 /srv",
+            "chmod -R o=rw /srv",
+            "chmod --recursive o+w /srv",
+            "chmod o+w -R /srv",
+            "chmod -R u+x,o+w /srv",
+        ):
+            with self.subTest(command=command):
+                result = self.guard.screen(command)
+                [match] = [m for m in result.matches if m.rule_id == "fs.chmod_recursive_world"]
+                self.assertEqual(match.severity, ActionSeverity.HIGH)
+
+    def test_a_recursive_chmod_that_keeps_others_out_draws_nothing(self) -> None:
+        for command in (
+            "chmod -R 775 /srv/shared",
+            "chmod -R 644 /srv",
+            "chmod -R g+w /srv",
+            "chmod -R o-w /srv",
+            "chmod -R +w /srv",
+            "chmod -R a+w,o-w /srv",
+            "chmod -R a+rX /srv",
+            "chmod -R 755 /srv/666",
+            "chmod o+w one-file",
+            "chmod 666 one-file",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard.screen(command).severity, ActionSeverity.NONE)
