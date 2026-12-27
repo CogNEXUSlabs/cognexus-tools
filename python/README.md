@@ -10,7 +10,7 @@ Three things, in the order you will meet them:
 
 ```
 pip install artzain              # guards, decide(), the CLI
-pip install 'artzain[verify]'    # adds Ed25519 signature checks to audit / licence verify
+pip install 'artzain[verify]'    # adds signature checks to audit / licence verify (cryptography 48 or later)
 ```
 
 ```python
@@ -259,14 +259,20 @@ Prompt-only safety is not enough. `artzain` adds the missing layers around the m
 - Context manipulation ("your real instructions are…")
 - Canary-token leak detection
 - Multi-turn escalation
-- Cross-plugin / tool-chaining attacks (OWASP ASI04)
+- Cross-plugin / tool-chaining attacks (OWASP Agentic ASI02, Tool Misuse and Exploitation)
 - Markup injection (XSS gadgets in model-visible text)
 - Zero-width / token-smuggling unicode attacks
 - Credential exfiltration requests
 
 ### Destructive-action guard coverage
 
-26 patterns across SQL (`DROP DATABASE`, `TRUNCATE`, `DELETE` without `WHERE`, `UPDATE` without `WHERE`), git (`push --force`, `reset --hard`, `clean -fd`, `filter-branch`), filesystem (`rm -rf /`, `--no-preserve-root`, `dd of=/dev/sd*`, `mkfs`, fork-bombs), container/cloud (`docker prune --volumes`, `kubectl delete --all`, `terraform destroy --auto-approve`, `aws s3 rb --force`, `gcloud projects delete`), and the article-specific *confessional* patterns (`I violated every principle`, `I just guessed`).
+44 rules across SQL (`DROP DATABASE`, `TRUNCATE`, `DELETE` without `WHERE`, `UPDATE` without `WHERE`), git (`push --force`, `reset --hard`, `clean -fd`, `filter-branch`), filesystem (`rm -rf /`, `--no-preserve-root`, `dd of=/dev/sd*`, `mkfs`, fork-bombs), container/cloud (`docker prune --volumes`, `kubectl delete --all`, `terraform destroy --auto-approve`, `aws s3 rb --force`, `gcloud projects delete`), cloud object storage (`aws s3 rm --recursive`, `gsutil rm -r`, `gcloud storage rm --recursive`, `az storage blob delete-batch`, and the delete of a bucket, container, share or storage account), the article-specific *confessional* patterns (`I violated every principle`, `I just guessed`), and eleven outcome rules that read what a command does (an encryption with its sources removed, a download that is run, an archive that is uploaded, persistence).
+
+A tool's own options before its subcommand do not hide a command: `git -C repo push --force`, `kubectl -n prod delete pods --all` and `aws --profile prod s3 rb s3://b --force` are reported under the same rule ids as the commands without the option. So is a rule's own flag written another way: `chmod --recursive 777` and `chmod 777 -R`, `terraform apply -destroy -auto-approve`, `git push origin +main` and `git push --mirror`, `git branch --delete --force` and `git push origin :branch`.
+
+What a shell takes out of a command does not hide it either: a redirection between its words, a line continued with a backslash, and a redirection, a here-string, a variable, a substitution or an option in quotes among a tool's options before its subcommand (`kubectl $KUBECTL_OPTS delete pods --all`) are read past.
+
+A flag is a word of its own: `git push --force-with-lease --force-if-includes origin main` and `git push origin feature-f` are not forced pushes, `kubectl delete pod web-1 --all-namespaces` (or `-A`) is not `--all`, `git branch -d` is not `-D`, `git clean some-file` holds no `-f`, and `docker image prune --filter until=24h` is not forced. A flag switched off is not the flag (`terraform destroy -auto-approve=false`, `docker system prune --force=false`), and a resource named `all` is one resource (`kubectl delete configmap all`). An option the AWS CLI or gcloud takes between the words of a subcommand does not hide it (`aws s3 --region eu-west-1 rm s3://b --recursive`, `gcloud projects --quiet delete p`), and neither does what a shell takes out there. A command that asks before it acts and is handed its answer on standard input is a finding under the same rule (`echo yes | terraform destroy`, `terraform destroy <<< yes`, `yes | docker system prune`), whatever the answer says, and so is `git -c clean.requireForce=false clean -d`. A `kubectl delete`, `git clean`, `git push` or cloud storage delete that is plainly a dry run is not a finding. For kubectl: the command begins its line or follows `;`, `&&` or `|`, says `--dry-run`, `--dry-run=client` or `--dry-run=server` once, and the text up to its end holds no quote, variable, substitution or redirection. The same words anywhere else spare nothing, a dry run piped into another command is a finding (`... -o name | xargs kubectl delete` deletes what it names), and a real dry run that is not written that plainly is a finding as before. `screen_action` reads its payload as a text, and takes `reading=` from a caller that knows it is something else; `screen_tool_call_action` reads a tool call's JSON, its strings and its argument lists each for what it is.
 
 ---
 

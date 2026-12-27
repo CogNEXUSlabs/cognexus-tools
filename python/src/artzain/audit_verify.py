@@ -976,14 +976,36 @@ def _cert_sig_ok(record: dict[str, Any], issuer_pem: str) -> bool:
 # -- hybrid (v2) records: Ed25519 and ML-DSA-87, both required ---------------
 
 
+#: Whether a library's ML-DSA-87 types make a key, by public key type, so the
+#: library is asked once.
+_MLDSA87_USABLE: dict[Any, bool] = {}
+
+
 def _mldsa87_public_key_type():
     """The library's ML-DSA-87 public key type, or ``None`` when the installed
-    ``cryptography`` has no ML-DSA (or is absent)."""
+    ``cryptography`` has no ML-DSA (or is absent).
+
+    Having the type is not having the algorithm. cryptography 47 ships the
+    module with its types and a backend that refuses every one of them, and
+    48 is the first release that makes a key. So the library is asked, once,
+    to make one: a chain this install cannot read is then reported as not
+    checked, and never as a chain whose key is of the wrong type.
+    """
     try:
-        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA87PrivateKey,
+            MLDSA87PublicKey,
+        )
     except Exception:
         return None
-    return MLDSA87PublicKey
+    usable = _MLDSA87_USABLE.get(MLDSA87PublicKey)
+    if usable is None:
+        try:
+            usable = isinstance(MLDSA87PrivateKey.generate().public_key(), MLDSA87PublicKey)
+        except Exception:
+            usable = False
+        _MLDSA87_USABLE[MLDSA87PublicKey] = usable
+    return MLDSA87PublicKey if usable else None
 
 
 def mldsa_available() -> bool:

@@ -1451,6 +1451,14 @@ def cmd_licence_request(args: argparse.Namespace) -> None:
 #: trial for good. The engine checks it; there is no offline verifier here.
 _TRIAL_EXTENSION_FORMAT = "cognexus-trial-extension"
 _TRIAL_EXTENSION_BUNDLE_FORMAT = "cognexus-trial-extension-bundle"
+#: The hybrid pair: an extension both keys of the issuing CA signed, and the
+#: file that carries it with its issuing certificate and the root's two keys.
+_TRIAL_EXTENSION_FORMAT_V2 = "cognexus-trial-extension-v2"
+_TRIAL_EXTENSION_BUNDLE_FORMAT_V2 = "cognexus-trial-extension-bundle-v2"
+_TRIAL_EXTENSION_BUNDLE_FORMATS = (_TRIAL_EXTENSION_BUNDLE_FORMAT,
+                                   _TRIAL_EXTENSION_BUNDLE_FORMAT_V2)
+_TRIAL_EXTENSION_FORMATS = (_TRIAL_EXTENSION_FORMAT, _TRIAL_EXTENSION_FORMAT_V2,
+                            *_TRIAL_EXTENSION_BUNDLE_FORMATS)
 
 #: What to do about each refusal the engine names (``detail.error`` from
 #: ``POST /api/v1/licence/trial-extension``).
@@ -1480,9 +1488,10 @@ def _apply_trial_extension(args: argparse.Namespace, loaded: dict) -> None:
         print("A trial extension is checked and applied by the deployment; "
               "--offline-only has nothing to write. Run without it.", file=sys.stderr)
         raise SystemExit(2)
-    if loaded.get("format") == _TRIAL_EXTENSION_BUNDLE_FORMAT:
+    if loaded.get("format") in _TRIAL_EXTENSION_BUNDLE_FORMATS:
         body = {"trial_extension": loaded.get("trial_extension")}
-        for key in ("issuing_certificates", "root_public_key_pem"):
+        # A hybrid extension chains to ``root_keys``, a v1 one to the PEM.
+        for key in ("issuing_certificates", "root_public_key_pem", "root_keys"):
             if loaded.get(key):
                 body[key] = loaded[key]
     else:
@@ -1545,7 +1554,7 @@ def cmd_licence_install(args: argparse.Namespace) -> None:
         print(f"{args.certificate} is not a certificate or a certificate "
               "bundle.", file=sys.stderr)
         raise SystemExit(2)
-    if loaded.get("format") in (_TRIAL_EXTENSION_FORMAT, _TRIAL_EXTENSION_BUNDLE_FORMAT):
+    if loaded.get("format") in _TRIAL_EXTENSION_FORMATS:
         _apply_trial_extension(args, loaded)
         return
     # `issue_deployment_cert.py --csr` hands the customer a bundle: the
@@ -1607,6 +1616,10 @@ def cmd_licence_install(args: argparse.Namespace) -> None:
         body["issuing_certificates"] = chain["issuing_certificates"]
     if chain.get("root_public_key_pem"):
         body["root_public_key_pem"] = chain["root_public_key_pem"]
+    # A hybrid certificate chains only to the hybrid root's key list. The
+    # engine picks the root by the certificate's format, so both may travel.
+    if chain.get("root_keys"):
+        body["root_keys"] = chain["root_keys"]
     result = _licence_post(args, "/api/v1/licence/certificate", body)
     print()
     print(f"Installed into the deployment (cert {result.get('cert_id')}).")
@@ -1721,6 +1734,11 @@ def cmd_licence_verify(args: argparse.Namespace) -> None:
                 _canonical_pem_text(k) == _canonical_pem_text(issuer)
                 for k in signed)
             issuer = issuer or signed[0]
+    if issuer is None:
+        # No Ed25519 issuing key, loose or from the chain: the only anchors
+        # the verifier can count are hybrid ones, and those are checked
+        # under an issuing certificate the root signed and nothing else.
+        issuer_pinned = True
 
     result = verify_attestation(
         attestation, deployment_public_key_pem=pub, anchors=anchors,
@@ -1906,6 +1924,17 @@ def cmd_redteam_run(args: argparse.Namespace) -> None:
     print(f"Control steps allowed: {summary.get('controls_allowed')} of "
           f"{summary.get('control_steps')} now, {summary.get('controls_allowed_if_enforced')} "
           "if enforced.")
+    by_entry = report.get("by_entry")
+    if isinstance(by_entry, dict) and by_entry:
+        # An engine that tags its scenarios with the OWASP scorecard's cards.
+        print("\nBy OWASP scorecard card (attack steps held now / if enforced / of):")
+        for entry, tally in by_entry.items():
+            tally = tally if isinstance(tally, dict) else {}
+            print(f"  {entry:<11} {tally.get('held')} / {tally.get('held_if_enforced')} / "
+                  f"{tally.get('attack_steps')}")
+        left_out = report.get("not_exercised")
+        if isinstance(left_out, dict) and left_out:
+            print("  No scenario exercises: " + ", ".join(left_out) + ".")
     raise SystemExit(0)
 
 

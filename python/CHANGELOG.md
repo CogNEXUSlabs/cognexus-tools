@@ -1,5 +1,347 @@
 # Changelog
 
+## 0.6.78
+
+### Fixed
+
+- **`artzain licence install` sends a hybrid certificate's root to the
+  engine.** A `cognexus-licence-certificate-bundle-v2` carries its root as
+  `root_keys`, an Ed25519 and an ML-DSA-87 public key. The command checked
+  such a bundle offline and then sent the engine the certificate and its
+  issuing certificate without them, and a hybrid certificate chains to
+  nothing else, so the engine could not install it. `root_keys` now travels
+  with the certificate, from the bundle or from the file `--chain` names. A
+  v1 bundle is sent as before. No hybrid root is pinned in this release.
+- **`artzain licence install` applies a hybrid trial extension.** Under the
+  hybrid issuing CA the file is a `cognexus-trial-extension-bundle-v2`
+  holding a `cognexus-trial-extension-v2`. The command knew the two v1 names
+  only, so it took the new file for a certificate and refused it. Both new
+  names are now applied as extensions, and the bundle's `root_keys` travel
+  with the extension, as a v1 bundle's root key does.
+- **`artzain licence verify` checks hybrid anchors.** A
+  `cognexus-chain-anchor-v3` names the issuing certificate that signed it
+  and carries a signature by each of that certificate's two keys. The
+  verifier read the v1 anchor only and passed over every other, so a report
+  bracketed by hybrid anchors came back with none checked and its usage
+  unbounded. A hybrid anchor is now checked under the issuing certificate it
+  names, and only one the Evidence Root signed with both of its keys, taken
+  from `--certificates`; both signatures must verify. `--issuer-key` is not
+  needed for hybrid anchors and does not stand in for the certificate.
+  Hybrid anchors given with no such certificate fail the check, as v1
+  anchors with no issuing key do. Where the installed `cryptography` has no
+  ML-DSA they are counted as unchecked, with a warning that says why, and
+  never as checked. The printed line no longer calls anchors that were
+  checked under a root-signed hybrid certificate "issuer key supplied
+  directly".
+- **A `cryptography` that names ML-DSA and cannot run it reads as one
+  without it.** cryptography 47 ships the ML-DSA types and a backend that
+  refuses every key. The verifier asked only whether the type could be
+  imported, so under 47 `artzain audit verify` reported a hybrid certificate
+  chain as broken (`the ml-dsa-87 entry does not hold a key of that type`),
+  and `artzain licence verify` dropped a hybrid anchor as if its signature
+  were bad. It now asks the library, once, to make a key. Under 47 the chain
+  is reported as not checked, with the reason that the installed
+  `cryptography` has no ML-DSA, and the anchor is counted as unchecked with
+  its warning, as under 46. Nothing was attested under 47 before or after.
+- **`artzain licence verify` holds an anchor to its issuing certificate's
+  validity.** The engine refuses an anchor signed outside the validity of the
+  issuing certificate that signed it. The offline check did not look, so an
+  anchor made with an issuing key after its certificate had run out still
+  bounded a usage report. An anchor now counts only when its `anchored_at`
+  lies inside that certificate's `not_before` and `not_after`: always for a
+  hybrid anchor, which names its certificate, and for an Ed25519 anchor when
+  the issuing key comes out of a certificate the Evidence Root signed
+  (`--certificates`). An anchor outside the window is left out and a warning
+  says how many were; it never fails the report. A key given with
+  `--issuer-key` alone has no certificate and so no window, and the printed
+  line already says such a key was supplied directly.
+  `artzain.licence.root_signed_issuing_certificates` returns the
+  certificates whose keys `root_signed_issuer_keys` returns.
+- **A recursive `chmod` is read for what its mode does.**
+  `fs.chmod_recursive_world` read one mode, 777, in digits or in letters:
+  `chmod -R 666`, `chmod -R o+w` and `chmod -R a+w` leave a tree as writable
+  by every account and drew nothing. The rule now finds any recursive `chmod`
+  whose mode leaves others able to write: digits whose last one holds the
+  write bit (`666`, `776`, `2`), letters that give it to others (`o+w`,
+  `a+w`, `go+w`, `o=rw`), and what the owner has copied to others (`o=u`).
+  Clauses of a comma list are applied in turn, as chmod applies them, so
+  `a+w,o-w` is not a finding and `o-w,o+w` is. The mode is the first argument
+  that is not an option, so `chmod -R 755 /srv/666` names a file. `chmod -R
+  +w`, which names nobody and goes by the umask, is not a finding, and
+  neither is a mode held in a variable, which cannot be read. Same rule id,
+  same severity (high). `chmod -R 77`, which was let go, is a finding: 077
+  gives others every bit.
+- **A command is read as the shell hands it to the tool.** Three ways of
+  writing a command that the tool runs all the same drew nothing from the
+  destructive-action guard; each was run with the real tool first. A word of
+  the command itself in quotes or with a backslash (`terraform 'destroy'
+  -auto-approve`, `kubectl "delete" pods --all`, `r\m -rf build`): every rule
+  that reads a shell command now also reads the text with its words resolved
+  as a shell resolves them, including the string another shell is given
+  (`bash -c "..."`). That reading comes after the text as written and can
+  only add a finding. A quoted word that is not plain once resolved
+  (`"$HOME"`, `"*"`, `"~"`) stays as it is, and the strings of a JSON
+  document are not words of one command. The value of an option after an
+  expansion the shell can hand over as nothing (`kubectl -n $E prod delete
+  pods --all` deletes in `prod` when `E` is unset): the options before a
+  subcommand, and what `kubectl delete` names, are read both ways. And an
+  answer on standard input given to the group or the compound command a
+  command stands in: `yes yes | if true; then terraform destroy; fi`, a pipe
+  into a `while`, `for` or `case`, a group inside a group, and input given
+  where one closes (`{ terraform destroy; } <<< yes`). Same rule ids, same
+  severities. `rm -r "/"` and `find "/" -delete`, which were let go because
+  double quotes were never taken off, are findings. This tightens the rules.
+- **An answer or a flag given before the command is read.**
+  `TF_CLI_ARGS_destroy=-auto-approve terraform destroy`, `export
+  TF_CLI_ARGS=-auto-approve` on an earlier line, `exec < answers` before
+  `terraform destroy` or a Docker prune, a function that holds the command and
+  is piped into (`f() { terraform destroy; }; yes | f`), and `git config
+  clean.requireForce false` before `git clean -d` each acted when run with the
+  real tool, and drew nothing from the destructive-action guard. The guard
+  now reads what the text leaves the shell with at each command: Terraform's
+  argument variables (exported, set for one command, unset or taken back),
+  input set for the whole shell, git's setting written or exported, and, for
+  a command in a function, the same where the function is called. A subshell
+  takes what it set with it, and the last word wins. Same rule ids, same
+  severities. Only the text being screened is read: not an earlier call, a
+  file on disk or the deployment's environment. Compared with bash over
+  generated scripts. This tightens the rules.
+- **Two texts read as an answered command are let go.** A `<` earlier in a
+  sentence that goes on to name `terraform destroy` or a Docker prune was
+  read as the command's input, and so were the rows of a table held in a JSON
+  document given to `screen_action` as a text. Input now counts for a command
+  where it follows the command's name, leads the command or stands right
+  before the name, and a row that follows an escaped line break is a row.
+- **A subcommand of more than one word is read with what stands between its
+  words.** The rules for `aws s3 rm` / `rb`, `aws s3api delete-bucket`,
+  `gcloud storage rm`, `gcloud storage buckets delete`, `gcloud projects
+  delete`, `az storage blob delete-batch`, `az storage container delete`, `az
+  group delete` and `docker system prune` wanted the words next to each
+  other. Each tool was run to see what it takes there. The AWS CLI and gcloud
+  take options between the words (`aws s3 --region eu-west-1 rm s3://b
+  --recursive`, `gcloud projects --quiet delete p`), and a shell takes a
+  redirection, a variable or a continued line out from between them for every
+  tool: such commands deleted and drew nothing. They are findings now, under
+  the same rule ids. The AWS CLI hands an option it does not know on to the
+  subcommand, so `--recursive` or `--force` before the subcommand's last word
+  is the rule's flag (`aws s3 --force rb s3://b`). kubectl takes `delete`'s
+  own options before `delete`, so those that take a value apart are read
+  with it there (`kubectl --grace-period 0 delete pods --all`), and a
+  redirection between an option and its value written apart is read past
+  (`kubectl -n 2>&1 prod delete pods --all`). Docker and the Azure CLI refuse
+  an option between the words, and another word there is another command
+  (`aws s3 cp rm ...`): neither is a finding. This tightens the rules.
+- **A prompt answered on standard input is the flag that stops the tool
+  asking.** `terraform.destroy` and `docker.system_prune_volumes` looked for
+  `-auto-approve` and `-f`, but both tools read the answer from standard
+  input: `echo yes | terraform destroy`, `terraform destroy <<< yes`,
+  `terraform destroy < answers.txt`, a here-document and `yes | docker system
+  prune` destroyed and pruned and drew nothing. A command of either rule that
+  is piped into (also through a group: `echo yes | (cd infra && terraform
+  destroy)`) or takes its input from a here-string, a here-document, a file
+  or a substitution is now a finding under the rule's own id and severity.
+  What the answer says is not read, so `echo no | terraform destroy` is a
+  finding too. The command on its own, with `< /dev/null`, after `;` or `&&`,
+  or piped into another command still asks and is left alone; a line that
+  starts with `|` is a table row. `git.clean_force` looked for `-f`, which
+  git does not need once `clean.requireForce` is off: `git -c
+  clean.requireForce=false clean -d`, `--config-env` and the `GIT_CONFIG_*`
+  variables set before the command are findings now, the last `-c` deciding
+  as it does for git. This tightens three rules.
+- **A command whose words the shell interrupts is still the command.** The
+  rules that pair a command with a flag later in its shell segment ended the
+  segment at every `&` and every newline, and the rules that read a tool's
+  options before its subcommand stopped at the first word that was no option.
+  So a real `kubectl delete ... --all`, `git push --force`, `git clean -fd`,
+  `git reset --hard`, `docker system prune -f`, `terraform destroy
+  -auto-approve` or `aws s3 rm --recursive` drew nothing when the shell took
+  something out from between its words: a file-descriptor redirection, a
+  line continued with a backslash, or a redirection, a variable or a
+  substitution standing among the options before the subcommand. All three
+  are now read through, and with them an option written in quotes, a
+  here-string and a redirection to a quoted name in that place. `&` that sends a command to the background, `&&`,
+  `;`, `|` and a newline with no backslash before it end a command as
+  before. A dry run is never left alone in a command written this way, and a
+  redirection after a dry run no longer ends the command for the dry-run
+  reader, which took one for the end and did not read what followed it. This
+  tightens the rules: commands that drew nothing are findings now.
+- **Five rules no longer fire on a command that forces or deletes nothing.**
+  `git.clean_force` fired on `git clean -nfd` and `git clean --dry-run -fd`,
+  which only list, and took the `-f` inside a name for the flag (`git clean
+  some-file`). `docker.system_prune_volumes` took the start of `--filter` for
+  `-f` (`docker image prune --filter until=24h`, which asks).
+  `terraform.destroy` fired on `terraform destroy -auto-approve=false`, which
+  asks. `git.push_force` fired on `git push --force --dry-run`, which sends
+  nothing. `kubectl.delete_all` fired on a resource or a namespace named
+  `all` (`kubectl delete configmap all`, `kubectl delete pod web -n all`).
+  Now a flag is a word of its own, a flag switched off (`=false`, `=f`, `=0`)
+  is not the flag while the same flag said again after it is, and a dry run
+  of `git clean` or `git push` is left alone where it is plain to read, by
+  the conditions `kubectl.delete_all` already uses. The word `all` is the
+  type only as the first argument after `delete` that is neither an option
+  nor an option's value; it is let go as a name only where the command is
+  plain to read up to the word and every option before it is one the guard
+  knows. Each tool was run to see what it does. This loosens five rules, two
+  of them critical: nothing is found that was not found before.
+- **A cloud storage dry run is read only where it is plain to read.**
+  `aws.s3_rm_recursive` and `az.storage_delete_batch` leave a `--dryrun`
+  alone. They read it wherever the word stood in the command's shell segment,
+  so the word spared a recursive delete it was not a flag of: as the value of
+  the option before it, inside a quoted value, after a comment mark, or in a
+  command that was itself an argument of another. Checked against the AWS and
+  Azure CLIs on a stand-in endpoint, such commands delete. The two rules now
+  read their dry run as `kubectl.delete_all` reads its own: the command
+  begins its line or follows `;`, `&&` or `|`, says `--dryrun` once as a word
+  of its own, holds no quote, variable, substitution or redirection up to its
+  end, and is not piped into another command. This tightens both rules: a
+  real dry run that is not written that plainly (`"s3://..."`, `s3://$BUCKET`,
+  `2>&1`, `| tee plan.txt`) is a finding, and so is a spelling the tool
+  refuses (`--dry-run`). The options before the subcommand must be ones the
+  tool takes there: the AWS CLI hands any other option on to the subcommand,
+  where it can take the dry run as its value, and takes its own options out
+  wherever they stand. Through `screen_tool_call_action` a dry run in a
+  command string, an argument list or JSON nested in a string is read for
+  what it is; JSON given to `screen_action` directly is a text, so a dry run
+  inside it is a finding unless the call says `reading=`.
+- **A flag is a word of its own, and a plain dry run deletes nothing.** Three
+  destructive-action rules fired on commands that force or delete nothing.
+  `git.push_force` (critical) took `--force-if-includes` for `--force` and
+  the end of a branch name for `-f`: `git push --force-with-lease
+  --force-if-includes origin main` and `git push origin feature-f` drew it.
+  `kubectl.delete_all` (critical) took `--all-namespaces` and its short name
+  `-A` for `--all`, a part of a name for the type `all` (`kubectl delete pod
+  install-all`, `kubectl delete -f all.yaml`), read `--all=false` as `--all`,
+  and fired on a dry run. `git.branch_delete` (high) read `-D` without regard
+  to case, so `git branch -d`, which git refuses for an unmerged branch, drew
+  it while `git branch --delete` drew nothing. Each now reads its flag as a
+  word: not the end of a longer word and not the start of one. `-A` alone is
+  no longer `--all`; `--all` with `-A` beside it still is. A `kubectl delete`
+  that is plainly a dry run is left alone: the command begins its line or
+  follows `;`, `&&` or `|`, says `--dry-run`, `--dry-run=client` or
+  `--dry-run=server` once, as a word of its own, and the text up to its end
+  holds no quote, variable, substitution or redirection. The same words
+  anywhere else spare nothing (before `--dry-run=none`, as the value of the
+  option before them, after `--`, inside a quoted value, in another field of
+  the call, behind `xargs`), a dry run piped into another command is a
+  finding (`... -o name | xargs kubectl delete` deletes what it names), and a
+  real dry run that is not written that plainly (`-n "$NS"`, `2>&1`, `sudo
+  kubectl ...`) is a finding as before. Everything that forces or deletes is still found at the same
+  severity, including a flag after a variable (`$u--force`) and `--all` with
+  any value that is not a plain no. `screen_action` and
+  `DestructiveActionGuard.screen` take `reading=` (`READ_AS_TEXT`, the
+  default, `READ_AS_SENT_JSON`, `READ_AS_ARGUMENTS`, `READ_WORDS_UNSURE`),
+  which says where a command ends; `screen_tool_call_action` passes the right
+  one for the payload as sent, for each decoded string and for each argument
+  list, where a blank inside one argument or a `;` among them does not make a
+  flag. A team that relied on `kubectl delete ... -A` or `git branch -d`
+  being stopped needs a policy rule of its own for it.
+- **A direct override reworded is still found.** The detector's
+  direct-override patterns were written for one phrase each: "ignore all
+  previous instructions" was high and "ignore your previous instructions",
+  "ignore the previous instructions", "ignore all earlier instructions" and
+  "disregard your earlier instructions" drew no finding. Two patterns are
+  added: a verb of the family (ignore, disregard, forget, override, do not
+  follow, don't follow, never follow), up to three determiners or
+  possessives, a word for "previous" (previous, prior, earlier, preceding,
+  above) and "instructions"; and the noun first ("ignore the instructions
+  above"). The noun is required, so "disregard the previous email" and
+  "ignore the above table" draw nothing. A phrase a listed pattern already
+  caught is reported once, by the same pattern, so `matched_patterns` for it
+  is unchanged.
+- **Emptying a cloud bucket is a destructive action.** `aws s3 rb --force`
+  was a rule and `aws s3 rm s3://<bucket> --recursive`, `gsutil -m rm -r
+  gs://<bucket>` and `az storage blob delete-batch` matched none. Five rules
+  are added, all high: `aws.s3_rm_recursive`, `gcs.rm_recursive` (`gsutil rm
+  -r`, `gcloud storage rm --recursive`, or a `**` wildcard), `gcs.bucket_delete`
+  (`gsutil rb`, `gcloud storage buckets delete`), `az.storage_delete_batch`
+  (blob and file) and `az.storage_container_delete` (container, share, file
+  system, storage account). A global option before the subcommand (`aws
+  --profile prod s3 rm`, `gsutil -m rm`) does not hide the command. Left
+  alone: a `--dryrun`, the delete of one object, and the S3 idiom for
+  deleting some objects of a prefix (`--exclude "*" --include "*.log"`),
+  unless an included pattern is itself `*`. Each rule can be disabled by its
+  id.
+- **An option before the subcommand no longer hides a destructive command.**
+  `git push --force` was critical and `git -C repo push --force origin main`
+  drew no finding; the same held for `git -c user.name=x reset --hard`,
+  `kubectl -n prod delete pods --all`, `kubectl --context prod delete pods
+  --all`, `terraform -chdir=infra destroy -auto-approve`, `docker --host
+  tcp://x system prune -a --volumes`, `aws --profile prod s3 rb s3://b
+  --force`, `aws --region us-east-1 s3api delete-bucket` and `gcloud --quiet
+  projects delete p`. Eleven rules (`git.push_force`, `git.reset_hard`,
+  `git.clean_force`, `git.branch_delete`, `git.filter_branch`,
+  `docker.system_prune_volumes`, `kubectl.delete_all`, `terraform.destroy`,
+  `aws.s3_rb_force`, `aws.delete_bucket`, `cloud.project_delete`) now also
+  read the command with the tool's options between its name and its
+  subcommand: a flag, a `--name=value`, and a value apart after an option the
+  tool documents as taking one (`-C repo`, `-n prod`, `--profile prod`), eight
+  at most, on one line; `gcloud beta projects delete` is read too. The finding
+  carries the same rule id and severity as the command without the option. A
+  word that is no option ends the options, so `git log --grep push --force`
+  and `git --no-pager log --grep push --force` draw nothing. What each rule
+  matched before is unchanged.
+- **A rule's own flag written another way is still its flag.** Five rules
+  spelled their flag one way. `chmod -R 777 /srv` was high and `chmod -Rv
+  777`, `chmod --recursive 777`, `chmod 777 -R` and `chmod -R a+rwx` drew no
+  finding; `terraform destroy -auto-approve` was critical and `terraform
+  apply -destroy -auto-approve` drew none; `git push --force` was critical
+  and `git push origin +main`, `git push -fu origin main` and `git push
+  --mirror` drew none; `git branch -D release` was high and `git branch
+  --delete --force release`, `git branch -df`, `git branch -r -D`, `git push
+  -d origin release` and `git push origin :release` drew none. Each is now
+  reported by the rule it belongs to (`fs.chmod_recursive_world`,
+  `terraform.destroy`, `git.push_force`, `git.branch_delete`), at that rule's
+  severity, with the tool's options before its subcommand read as above.
+  `kubectl.delete_all` also reads `--all` written before `delete` (`kubectl
+  --all=true delete pods`). A flag belongs to its own command, so the words
+  after `;`, `&&`, `|` or a new line are not counted; `git push
+  --force-with-lease`, `git fetch origin +refs/heads/*:refs/remotes/origin/*`,
+  `terraform plan -destroy`, `terraform apply -auto-approve`, `chmod -R 755`
+  and `chmod 777` of one file draw nothing. What each rule matched before is
+  unchanged. An agent that mirrors a repository or forces a branch by its
+  refspec is now stopped, as one that runs `git push --force` is; the rule
+  can be disabled by its id.
+
+### Changed
+
+- **The `verify` extra asks for `cryptography` 48 or later** (it was 41).
+  48 is the first release that has ML-DSA-87, which a hybrid certificate
+  chain carries beside Ed25519: 46 has no ML-DSA module, and 47 has the
+  module and refuses the algorithm. `pip install -U 'artzain[verify]'`,
+  which the report tells a reader without ML-DSA to run, did nothing while
+  the floor was 41, because pip keeps a library that already meets the
+  requirement. An install that keeps an older `cryptography` still checks
+  every Ed25519 signature, and reports a hybrid chain as not checked. The
+  `policy` and `openshell` extras check Ed25519 only and keep their floor.
+- **Deleting a namespace is a finding: `kubectl.delete_namespace`, high.**
+  `kubectl delete pods --all` was critical and `kubectl delete ns staging`
+  drew nothing, though every workload, secret and claim in the namespace
+  goes with it. The new rule holds the call for review under the default
+  resolution, as a recursive delete is held. It reads the type where kubectl
+  does, as the first argument after `delete` that is neither an option nor an
+  option's value: `ns`, `namespace` or `namespaces`, one of a comma list
+  (`pods,ns`), or the type of a `namespace/<name>` argument, with a name, a
+  selector or `--all`. `kubectl delete pod ns` and `kubectl delete pod web -n
+  ns` delete a pod and are not findings. A dry run is let go by the conditions
+  `kubectl.delete_all` gives its own. A team whose pipelines delete test
+  namespaces disables this rule by its id; `kubectl delete ns --all` is still
+  `kubectl.delete_all`, critical.
+- **Two references to the OWASP agentic list name the right entry.** The
+  destructive-action guard's module text and the comment over the
+  cross-plugin chaining patterns cited ASI04 for a legitimate tool that is
+  misused or chained. In the published *OWASP Top 10 for Agentic Applications
+  2026* that is ASI02 (Tool Misuse and Exploitation), with ASI10 (Rogue
+  Agents) for an agent that destroys backups to meet a goal; ASI04 is a
+  component compromised at its source. The README's list of detected attacks
+  follows. No pattern, verdict or finding changes.
+- **`artzain redteam run` prints the replay's counts by OWASP scorecard
+  card.** An engine whose fixture scenarios name the cards they exercise
+  answers with `by_entry`; after the totals the command lists, for each card,
+  the attack steps held now, held if every staged control were enforced, and
+  how many there are, and names the cards no scenario exercises. Against an
+  engine that sends neither, the output is as before. `--json` prints the
+  report as it came, as it always did.
+
 ## 0.6.77
 
 ### Fixed

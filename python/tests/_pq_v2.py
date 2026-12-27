@@ -40,6 +40,9 @@ except Exception:  # pragma: no cover
 try:
     from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
+    # Having the type is not having the algorithm: cryptography 47 ships the
+    # module and a backend that refuses to make a key.
+    MLDSA87PrivateKey.generate()
     HAVE_MLDSA = True
 except Exception:
     HAVE_MLDSA = False
