@@ -11,6 +11,10 @@ file fetched beside it.
 
 Nothing here decides whether to install: ``up`` does, and only when it was
 told to (``--install-openshell``) or the person at the terminal said yes.
+:data:`ADVISORIES` lists NVIDIA's critical advisories by the range they
+cover, and :func:`covering` says which cover a release: ``up`` installs no
+release one of them covers unless the operator names each one
+(``--accept-openshell-advisory``).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 #: The OpenShell release installed: the one the interceptor is pinned to.
 RELEASE = "0.1.11"
@@ -64,6 +68,82 @@ GATEWAY_UNIT = "openshell-gateway"
 GATEWAY_WAIT_SECONDS = 60.0
 
 _ARCH = re.compile(r"[A-Za-z0-9_]+")
+
+
+@dataclass(frozen=True)
+class Advisory:
+    """One of NVIDIA's OpenShell security advisories, as GitHub publishes it."""
+
+    ghsa_id: str
+    severity: str
+    summary: str
+    vulnerable: str     # the vulnerable version range, as GitHub writes it
+    fixed: str          # the first release that fixes it
+    #: What a host can do instead while it lasts, said when ``up`` refuses.
+    meanwhile: str = ""
+
+
+_DOCKER_GAP = ("No fixed release runs under Docker yet (ai-openshell/openshell#6705); "
+               "NVIDIA's Helm chart runs 0.1.13 and later on Kubernetes.")
+
+#: NVIDIA's critical advisories that cover a release this module could
+#: install, with the ranges GitHub publishes (read 16 December 2026). When
+#: another critical advisory covers :data:`RELEASE`, it is added here, so
+#: ``up`` stops installing that release (docs/runbooks/openshell-connect.md,
+#: "Advisory response").
+ADVISORIES: Tuple[Advisory, ...] = (
+    Advisory("GHSA-g344-x5pr-jph6", "critical",
+             "MCP and GraphQL L7 policy bypass via case-variant JSON keys",
+             ">= 0.0.37, <= 0.1.12", "0.1.13", _DOCKER_GAP),
+    Advisory("GHSA-3wpq-8cfx-pc7f", "critical",
+             "GraphQL POST operations classified from the body only",
+             ">= 0.0.37, <= 0.1.12", "0.1.13", _DOCKER_GAP),
+)
+
+_GHSA = re.compile(r"GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}")
+# A range's constraints, read as the engine reads them
+# (application/services/openshell_advisories.py, ``parse_range``).
+_CONSTRAINT = re.compile(r"(<=|>=|<|>|=)?\s*v?(\d+)\.(\d+)\.(\d+)")
+_RELEASE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+_HOLDS: Mapping[str, Callable[[Tuple[int, ...], Tuple[int, ...]], bool]] = {
+    "<": lambda version, bound: version < bound,
+    "<=": lambda version, bound: version <= bound,
+    ">": lambda version, bound: version > bound,
+    ">=": lambda version, bound: version >= bound,
+    "=": lambda version, bound: version == bound,
+}
+
+
+def ghsa_id(text: Any) -> str:
+    """*text* as a GHSA id (``GHSA-xxxx-xxxx-xxxx``), read in any case.
+    Raises :class:`ValueError` for anything else."""
+    value = text.strip() if isinstance(text, str) else ""
+    canonical = "GHSA" + value[4:].lower() if value[:4].upper() == "GHSA" else value
+    if not _GHSA.fullmatch(canonical):
+        raise ValueError(f"{text!r} is not a GHSA id (GHSA-xxxx-xxxx-xxxx)")
+    return canonical
+
+
+def _covers(vulnerable: str, version: Tuple[int, ...]) -> bool:
+    """Whether *version* is in the range, as the engine reads one: every
+    constraint holds, and a range that cannot be read covers every release."""
+    constraints = []
+    for piece in vulnerable.split(","):
+        found = _CONSTRAINT.fullmatch(piece.strip())
+        if not found:
+            return True
+        constraints.append((found.group(1) or "=", tuple(int(found.group(i)) for i in (2, 3, 4))))
+    return all(_HOLDS[op](version, bound) for op, bound in constraints)
+
+
+def covering(release: Optional[str] = None) -> Tuple[Advisory, ...]:
+    """The advisories in :data:`ADVISORIES` that cover *release* (by
+    default :data:`RELEASE`)."""
+    found = _RELEASE.fullmatch((RELEASE if release is None else release).strip())
+    if not found:
+        raise ValueError(f"{release!r} is not a release")
+    version = tuple(int(part) for part in found.groups())
+    return tuple(advisory for advisory in ADVISORIES if _covers(advisory.vulnerable, version))
 
 
 class InstallError(Exception):

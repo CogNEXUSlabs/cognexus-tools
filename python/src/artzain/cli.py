@@ -2408,6 +2408,7 @@ def cmd_connect_openshell(args: argparse.Namespace) -> None:
                        engine=args.engine, proxy=args.proxy or "",
                        ca_bundle=args.ca_bundle or "", port=args.port,
                        install_openshell=args.install_openshell,
+                       accept_advisories=tuple(args.accept_openshell_advisory or ()),
                        sidecar_image=(args.sidecar_image or "").strip(),
                        ask=input if sys.stdin is not None and sys.stdin.isatty() else None)
         elif args.connect_command == "remove":
@@ -3008,6 +3009,16 @@ def _add_openshell_parser(sub: argparse._SubParsersAction) -> None:
     os_render.set_defaults(func=cmd_openshell_kube_render)
 
 
+def _ghsa_id(text: str) -> str:
+    """``--accept-openshell-advisory``'s value, as a GHSA id in its own case."""
+    from artzain.openshell import install
+
+    try:
+        return install.ghsa_id(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _kubernetes_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--kubernetes", action="store_true",
                         help="a release of NVIDIA's OpenShell Helm chart, through kubectl and "
@@ -3079,6 +3090,11 @@ def _add_connect_parser(sub: argparse._SubParsersAction) -> None:
     c_up.add_argument("--install-openshell", action="store_true",
                       help="on a host without OpenShell, install NVIDIA's deb or rpm of the "
                            "pinned release (checked against its SHA-256) without asking")
+    c_up.add_argument("--accept-openshell-advisory", action="append", type=_ghsa_id,
+                      metavar="GHSA_ID",
+                      help="on a host without OpenShell, install the pinned release although "
+                           "this critical advisory covers it (once for each advisory up names "
+                           "when it refuses)")
     _kubernetes_flags(c_up)
     c_up.set_defaults(func=cmd_connect_openshell)
     c_remove = c_os_sub.add_parser("remove", help="Undo up, and revoke the credential.")

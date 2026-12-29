@@ -701,7 +701,9 @@ beside the gateway OpenShell's deb or rpm package runs, and ends with a
 self-test ArtzAIn must refuse, and its receipt link. On a host without
 OpenShell, `up` offers to install NVIDIA's deb or rpm of the pinned release,
 each package checked against its SHA-256 first (`--install-openshell`
-installs without asking).
+installs without asking). From 0.6.79 it does not, while a critical advisory
+covers that release, unless each advisory is named with
+`--accept-openshell-advisory <GHSA id>`; it says which when it refuses.
 
 **A gateway under Docker Compose** (0.6.45), as NVIDIA's `deploy/docker`
 project runs it, is bound by the same command. The sidecar runs as a service

@@ -97,7 +97,7 @@ def serve(upstream, bootstraps):
     def start(*, base: str = BASE, api_key: str = "cnx_live_key") -> int:
         handler = gui._make_handler(base, PAGE, api_key, launch_secret=SECRET)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
         servers.append(srv)
         return srv.server_address[1]
 

@@ -163,7 +163,7 @@ def test_every_command_prints_its_help(capsys, monkeypatch):
      {"command": "connect", "connect_runtime": "openshell", "connect_command": "up",
       "config_digest": "", "engine": "https://app.cognexuslabs.ai", "proxy": "",
       "ca_bundle": "", "port": 9000, "sidecar_image": "", "install_openshell": False,
-      "kubernetes": False, "namespace": "openshell", "release": "openshell",
+      "accept_openshell_advisory": None, "kubernetes": False, "namespace": "openshell", "release": "openshell",
       "kube_context": ""}),
     (["connect", "openshell", "doctor", "--json"], "cmd_connect_openshell",
      {"command": "connect", "connect_runtime": "openshell", "connect_command": "doctor",

@@ -384,7 +384,7 @@ class _Engine:
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
 
     def close(self):
         self.server.shutdown()
@@ -711,7 +711,7 @@ def test_the_routes_answer_inventory_and_deny_a_global_update():
 
     handler = sidecar.make_handler(lambda: {"gateway_id": "gw", "sandboxes": []}, decide)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     port = server.server_address[1]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -738,7 +738,7 @@ def test_the_routes_need_the_token_when_one_is_set(monkeypatch):
     monkeypatch.setenv("OPENSHELL_SIDECAR_TOKEN", "sidecar-secret")
     handler = sidecar.make_handler(lambda: {"gateway_id": "gw", "sandboxes": []}, _never)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}/artzain/inventory"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -764,7 +764,7 @@ GATEWAY_KEY = "cnxg_" + "k" * 43
 
 def _serving(handler):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     return server, thread, f"http://127.0.0.1:{server.server_address[1]}"
 

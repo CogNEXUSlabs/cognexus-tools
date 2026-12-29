@@ -79,7 +79,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
 
 from artzain._private_files import private_dir, replace_file, write_private
 from artzain.openshell import brew, compose, install, registration, snap, transport
@@ -628,11 +628,38 @@ def _install_question(plan: install.Plan) -> str:
             "service. [y/N] ")
 
 
-def _openshell_installed(host: Host, *, install_openshell: bool,
+def _accepted(ids: Iterable[str]) -> FrozenSet[str]:
+    """The advisories the operator named with ``--accept-openshell-advisory``."""
+    try:
+        return frozenset(install.ghsa_id(one) for one in ids)
+    except ValueError as exc:
+        raise ConnectError(f"--accept-openshell-advisory: {exc}") from None
+
+
+def _covered_refusal(missing: str, blocking: Tuple[install.Advisory, ...]) -> str:
+    one = len(blocking) == 1
+    listed = "\n".join(f"  {a.ghsa_id}: {a.summary} (fixed in {a.fixed})" for a in blocking)
+    meanwhile = "".join(f"{note}\n" for note in dict.fromkeys(a.meanwhile for a in blocking) if note)
+    flags = " ".join(f"--accept-openshell-advisory {a.ghsa_id}" for a in blocking)
+    return (f"{missing} is not on PATH: OpenShell {install.RELEASE} is not installed, and artzain "
+            f"does not install it while {'this critical advisory covers' if one else 'these critical advisories cover'} "
+            f"it:\n{listed}\n{meanwhile}"
+            "Either:\n"
+            "  - connect a gateway that runs a fixed release (NVIDIA's Helm chart: "
+            "`artzain connect openshell up --kubernetes`); or\n"
+            f"  - if you have read {'it' if one else 'them'} and {'it does' if one else 'they do'} not reach this gateway's "
+            "sandboxes (manual chapter 17, \"Open advisories on the pinned release\"), run the same "
+            f"command again with {flags} to install {install.RELEASE} anyway.\n"
+            "No token was spent.")
+
+
+def _openshell_installed(host: Host, *, install_openshell: bool, accepted: FrozenSet[str],
                          ask: Optional[Callable[[str], str]], out: Callable[[str], None]) -> None:
     """Install OpenShell when the host has systemd and no OpenShell, and the
     operator said to: ``--install-openshell``, or yes at the terminal.
-    Otherwise say how, before any token is spent."""
+    Otherwise say how, before any token is spent. A release a critical
+    advisory covers (:data:`install.ADVISORIES`) is not installed, nor is
+    anyone asked, unless *accepted* names each advisory that covers it."""
     missing = [tool for tool in ("openshell-gateway", "openshell") if not host.which(tool)]
     if (not missing or not host.platform.startswith("linux") or sys.version_info < (3, 11)
             or not host.which("systemctl")):
@@ -646,6 +673,10 @@ def _openshell_installed(host: Host, *, install_openshell: bool,
     except install.InstallError as exc:
         raise ConnectError(f"{missing[0]} is not on PATH, and OpenShell cannot be installed "
                            f"here: {exc}") from None
+    covering = install.covering(install.RELEASE)
+    blocking = tuple(advisory for advisory in covering if advisory.ghsa_id not in accepted)
+    if blocking:
+        raise ConnectError(_covered_refusal(missing[0], blocking))
     if not install_openshell:
         answer = ask(_install_question(plan)) if ask is not None else ""
         if answer.strip().lower() not in ("y", "yes"):
@@ -654,6 +685,9 @@ def _openshell_installed(host: Host, *, install_openshell: bool,
                 f"{missing[0]} is not on PATH: OpenShell {install.RELEASE} is not installed. "
                 "Run `artzain connect openshell up --install-openshell` to install it, "
                 f"or run these yourself:\n{steps}\nthen run this again (no token was spent)")
+    if covering:
+        _say(out, "accepted for this install: " + ", ".join(a.ghsa_id for a in covering)
+             + f" (critical advisories that cover OpenShell {install.RELEASE})")
     try:
         install.install(host, plan, say=lambda message: _say(out, message))
     except install.InstallError as exc:
@@ -1447,16 +1481,20 @@ def _compose_gateway_answers(host: Host, project: compose.Project) -> None:
 
 def up(host: Host, *, token: str = "", digest: str = "", engine: str = DEFAULT_ENGINE,
        proxy: str = "", ca_bundle: str = "", port: int = DEFAULT_PORT,
-       install_openshell: bool = False, sidecar_image: str = "",
-       ask: Optional[Callable[[str], str]] = None,
+       install_openshell: bool = False, accept_advisories: Iterable[str] = (),
+       sidecar_image: str = "", ask: Optional[Callable[[str], str]] = None,
        out: Callable[[str], None] = print) -> Dict[str, Any]:
     """Bind this host's gateway. Returns the record. Raises
     :class:`ConnectError` at the first step that cannot be done; what was
     done before it stays recorded. On a host without OpenShell, installs it
-    first when *install_openshell* is set or *ask* is answered yes. Under
-    Compose, the sidecar runs from this release's image as cosign verifies
-    it, or from *sidecar_image* when that names one by its digest."""
-    _openshell_installed(host, install_openshell=install_openshell, ask=ask, out=out)
+    first when *install_openshell* is set or *ask* is answered yes, unless a
+    critical advisory covers the release and *accept_advisories* does not
+    name it. Under Compose, the sidecar runs from this release's image as
+    cosign verifies it, or from *sidecar_image* when that names one by its
+    digest."""
+    accepted = _accepted(accept_advisories)
+    _openshell_installed(host, install_openshell=install_openshell, accepted=accepted,
+                         ask=ask, out=out)
     shape = detect(host)
     paths, project, gateway = shape.paths, shape.project, shape.snap
     if project is None and sidecar_image:

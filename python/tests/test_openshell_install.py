@@ -216,6 +216,58 @@ def test_the_commands_said_for_a_person_check_each_package_first():
 
 
 # ---------------------------------------------------------------------------
+# The critical advisories that cover a release up could install (plan
+# section 12): up decides; this says which cover a release
+# ---------------------------------------------------------------------------
+
+BOTH = {"GHSA-g344-x5pr-jph6", "GHSA-3wpq-8cfx-pc7f"}
+
+
+@pytest.mark.parametrize("release, covered", [
+    ("0.0.36", set()), ("0.0.37", BOTH), ("0.1.11", BOTH), ("0.1.12", BOTH),
+    ("v0.1.12", BOTH), ("0.1.13", set()), ("0.1.14", set()), ("1.0.0", set()),
+])
+def test_covering_reads_the_range_as_github_writes_it(release, covered):
+    assert {advisory.ghsa_id for advisory in install.covering(release)} == covered
+
+
+def test_the_pinned_release_is_covered_by_both_advisories_today():
+    assert {advisory.ghsa_id for advisory in install.covering(install.RELEASE)} == BOTH
+
+
+def test_each_listed_advisory_is_critical_and_its_fix_is_outside_its_range():
+    assert {advisory.ghsa_id for advisory in install.ADVISORIES} == BOTH
+    for advisory in install.ADVISORIES:
+        assert advisory.severity == "critical"
+        assert advisory.vulnerable == ">= 0.0.37, <= 0.1.12" and advisory.fixed == "0.1.13"
+        assert advisory not in install.covering(advisory.fixed)
+        assert install.ghsa_id(advisory.ghsa_id) == advisory.ghsa_id
+
+
+def test_a_range_that_cannot_be_read_covers_every_release(monkeypatch):
+    # As the engine reads one (openshell_advisories.affects): an advisory is
+    # not taken to spare a release because its range was not understood.
+    monkeypatch.setattr(install, "ADVISORIES", (install.Advisory(
+        "GHSA-2222-3333-4444", "critical", "unreadable", "from the beginning", "0.2.0"),))
+    assert [a.ghsa_id for a in install.covering("9.9.9")] == ["GHSA-2222-3333-4444"]
+
+
+@pytest.mark.parametrize("text, canonical", [
+    ("GHSA-g344-x5pr-jph6", "GHSA-g344-x5pr-jph6"),
+    (" ghsa-G344-X5PR-jph6 ", "GHSA-g344-x5pr-jph6"),
+])
+def test_a_ghsa_id_is_read_in_any_case(text, canonical):
+    assert install.ghsa_id(text) == canonical
+
+
+@pytest.mark.parametrize("text", ["", "GHSA-1234-5678-9abc", "CVE-2026-0001", "GHSA-g344-x5pr",
+                                  "GHSA-g344-x5pr-jph6-xxxx"])
+def test_anything_but_a_ghsa_id_is_refused(text):
+    with pytest.raises(ValueError, match="is not a GHSA id"):
+        install.ghsa_id(text)
+
+
+# ---------------------------------------------------------------------------
 # Installing
 # ---------------------------------------------------------------------------
 

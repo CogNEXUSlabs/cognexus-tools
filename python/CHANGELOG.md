@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.79
+
+### Changed
+
+- **`artzain connect openshell up` no longer installs OpenShell 0.1.11
+  while a critical advisory covers it.** On a host without OpenShell, `up`
+  installed NVIDIA's 0.1.11 deb or rpm when told to (`--install-openshell`)
+  or on a yes at the terminal. NVIDIA's GHSA-g344-x5pr-jph6 and
+  GHSA-3wpq-8cfx-pc7f (critical) cover 0.1.11, and no fixed release runs
+  under Docker yet (ai-openshell/openshell#6705). `up` now refuses before it
+  asks: it downloads nothing and spends no token. Its message names each
+  advisory and the two ways on. One is a gateway that runs a fixed release:
+  NVIDIA's Helm chart runs 0.1.13 and later. The other is to name each
+  advisory with `--accept-openshell-advisory <GHSA id>`, which installs
+  0.1.11 as before. Each advisory must be named, so a script written for
+  these two accepts no later one. A gateway the host already runs is bound
+  as before. The advisories are listed by the range they cover
+  (`artzain.openshell.install.ADVISORIES`), so the refusal lifts by itself
+  once the packages `up` installs are a fixed release.
+
 ## 0.6.78
 
 ### Fixed
