@@ -4089,6 +4089,7 @@
                   "port",
                   "sidecar_image",
                   "install_openshell",
+                  "accept_openshell_advisory",
                   "kubernetes",
                   "namespace",
                   "release",
@@ -4215,6 +4216,21 @@
                   "required": false,
                   "help": "on a host without OpenShell, install NVIDIA's deb or rpm of the pinned release (checked against its SHA-256) without asking",
                   "metavar": null,
+                  "choices": null
+                 },
+                 {
+                  "kind": "_AppendAction",
+                  "option_strings": [
+                   "--accept-openshell-advisory"
+                  ],
+                  "dest": "accept_openshell_advisory",
+                  "nargs": null,
+                  "const": null,
+                  "default": null,
+                  "type": "<_ghsa_id>",
+                  "required": false,
+                  "help": "on a host without OpenShell, install the pinned release although this critical advisory covers it (once for each advisory up names when it refuses)",
+                  "metavar": "GHSA_ID",
                   "choices": null
                  },
                  {

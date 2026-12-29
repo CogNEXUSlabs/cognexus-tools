@@ -90,7 +90,7 @@ def serve(monkeypatch, upstream):
             srv.RequestHandlerClass = gui._make_handler("https://api.example.test",
                                                         b"<html>page</html>", api_key,
                                                         launch_secret=SECRET)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
         servers.append(srv)
         return srv.server_address[1]
 

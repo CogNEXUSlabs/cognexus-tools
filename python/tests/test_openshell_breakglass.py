@@ -478,7 +478,7 @@ def routes(glass, monkeypatch):
 
     handler = sidecar.make_handler(lambda: {"sandboxes": []}, _down)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield server.server_address[1]
     server.shutdown()
     server.server_close()

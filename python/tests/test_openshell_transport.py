@@ -130,7 +130,7 @@ class _Engine:
             self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
         self.url = "%s://127.0.0.1:%d" % ("https" if tls is not None else "http", self.port)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
 
     def close_kept_connections(self):
         """Close every connection from this side, as a load balancer does to

@@ -906,6 +906,11 @@ def test_a_host_this_release_cannot_bind_is_refused_before_anything(gateway, cha
 # ---------------------------------------------------------------------------
 
 
+#: The critical advisories that cover OpenShell 0.1.11, the release ``up``
+#: installs (plan section 12): ``up`` installs it only once both are named.
+ACCEPTED = ("GHSA-g344-x5pr-jph6", "GHSA-3wpq-8cfx-pc7f")
+
+
 @pytest.fixture
 def bare(gateway, monkeypatch):
     """The gateway's host before OpenShell is installed on it."""
@@ -917,7 +922,7 @@ def bare(gateway, monkeypatch):
 @needs_tomllib
 def test_without_openshell_up_says_how_to_install_it_and_spends_no_token(bare):
     with pytest.raises(connect.ConnectError) as caught:
-        _up(bare)
+        _up(bare, accept_advisories=ACCEPTED)
     says = str(caught.value)
     assert says.startswith("openshell-gateway is not on PATH: OpenShell 0.1.11 is not installed")
     assert "--install-openshell" in says
@@ -929,7 +934,7 @@ def test_without_openshell_up_says_how_to_install_it_and_spends_no_token(bare):
 
 @needs_tomllib
 def test_up_installs_openshell_when_told_to_then_binds_it(bare):
-    record, said = _up(bare, install_openshell=True)
+    record, said = _up(bare, install_openshell=True, accept_advisories=ACCEPTED)
     assert record["connected"] is True and bare.openshell_installed
     sequence = [c[0] for c in bare.calls]
     # Installed, and its CLI answering, before the token is spent.
@@ -942,7 +947,8 @@ def test_up_installs_openshell_when_told_to_then_binds_it(bare):
 @pytest.mark.parametrize("answer", ["y", "Y", "yes", " yes \n"])
 def test_up_asks_before_installing_and_a_yes_installs(bare, answer):
     asked = []
-    record, _said = _up(bare, ask=lambda question: asked.append(question) or answer)
+    record, _said = _up(bare, ask=lambda question: asked.append(question) or answer,
+                        accept_advisories=ACCEPTED)
     (question,) = asked
     assert "OpenShell 0.1.11 is not installed" in question
     assert "openshell_0.1.11-1_amd64.deb" in question and PINNED_DEB["amd64"][0][1][:12] in question
@@ -954,7 +960,7 @@ def test_up_asks_before_installing_and_a_yes_installs(bare, answer):
 @pytest.mark.parametrize("answer", ["", "n", "no", "maybe"])
 def test_anything_but_yes_installs_nothing(bare, answer):
     with pytest.raises(connect.ConnectError, match="OpenShell 0.1.11 is not installed"):
-        _up(bare, ask=lambda _question: answer)
+        _up(bare, ask=lambda _question: answer, accept_advisories=ACCEPTED)
     assert not any(c[0] in ("curl", "sudo") for c in bare.calls) and bare.posts == []
 
 
@@ -963,7 +969,7 @@ def test_a_package_that_is_not_its_pinned_build_stops_up_before_the_token(bare):
     bare.package = b"something else"
     with pytest.raises(connect.ConnectError, match="installing OpenShell 0.1.11: "
                                                    "openshell_0.1.11-1_amd64.deb is not the build"):
-        _up(bare, install_openshell=True)
+        _up(bare, install_openshell=True, accept_advisories=ACCEPTED)
     assert not any(c[0] == "sudo" for c in bare.calls) and bare.posts == []
 
 
@@ -996,6 +1002,97 @@ def test_up_installs_from_the_command_line_when_told_to_or_asks_at_a_terminal(mo
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     cli.main(["connect", "openshell", "up"])
     assert callable(seen[2]["ask"])
+
+
+# ---------------------------------------------------------------------------
+# A release a critical advisory covers (plan section 12): up does not install
+# it unless the operator names each advisory
+# ---------------------------------------------------------------------------
+
+
+@needs_tomllib
+def test_up_will_not_install_a_release_a_critical_advisory_covers(bare):
+    with pytest.raises(connect.ConnectError) as caught:
+        _up(bare, install_openshell=True)
+    says = str(caught.value)
+    assert says.startswith("openshell-gateway is not on PATH: OpenShell 0.1.11 is not installed, "
+                           "and artzain does not install it while these critical advisories "
+                           "cover it:")
+    for ghsa in ACCEPTED:
+        assert f"\n  {ghsa}: " in says and f"--accept-openshell-advisory {ghsa}" in says
+    assert says.count("(fixed in 0.1.13)") == 2
+    assert "ai-openshell/openshell#6705" in says
+    assert "`artzain connect openshell up --kubernetes`" in says
+    assert says.endswith("No token was spent.")
+    assert not any(c[0] in ("curl", "sudo") for c in bare.calls)
+    assert bare.posts == [] and not bare.openshell_installed
+
+
+@needs_tomllib
+def test_a_covered_release_is_refused_before_anyone_is_asked(bare):
+    with pytest.raises(connect.ConnectError, match="does not install it while"):
+        _up(bare, ask=lambda _question: pytest.fail("asked"))
+    assert not any(c[0] in ("curl", "sudo") for c in bare.calls) and bare.posts == []
+
+
+@needs_tomllib
+@pytest.mark.parametrize("accepted, left", [(ACCEPTED[:1], ACCEPTED[1]), (ACCEPTED[1:], ACCEPTED[0])])
+def test_naming_one_advisory_leaves_the_other_in_the_way(bare, accepted, left):
+    with pytest.raises(connect.ConnectError) as caught:
+        _up(bare, install_openshell=True, accept_advisories=accepted)
+    says = str(caught.value)
+    assert "while this critical advisory covers it:" in says
+    assert f"\n  {left}: " in says and f"--accept-openshell-advisory {left}" in says
+    assert accepted[0] not in says
+    assert not any(c[0] in ("curl", "sudo") for c in bare.calls) and bare.posts == []
+
+
+@needs_tomllib
+def test_naming_every_covering_advisory_installs_as_before(bare):
+    # Named in any case, as a person might type them.
+    record, said = _up(bare, install_openshell=True,
+                       accept_advisories=[ghsa.lower() for ghsa in ACCEPTED])
+    assert record["connected"] is True and bare.openshell_installed
+    accepted = [i for i, line in enumerate(said) if "accepted for this install: " in line]
+    installing = [i for i, line in enumerate(said)
+                  if "installing OpenShell 0.1.11 with apt-get under sudo" in line]
+    assert len(accepted) == 1 and len(installing) == 1 and accepted[0] < installing[0]
+    assert ", ".join(ACCEPTED) in said[accepted[0]]
+
+
+@needs_tomllib
+@pytest.mark.parametrize("accepted", [(), ACCEPTED])
+def test_a_release_no_advisory_covers_needs_no_acceptance(bare, monkeypatch, accepted):
+    # What Track E's pin move leaves: the packages up installs are a fixed
+    # release, so nothing is refused, and naming an advisory changes nothing.
+    monkeypatch.setattr(install, "RELEASE", "0.1.13")
+    record, said = _up(bare, install_openshell=True, accept_advisories=accepted)
+    assert record["connected"] is True and bare.openshell_installed
+    assert not any("accepted for this install" in line for line in said)
+
+
+@needs_tomllib
+def test_up_refuses_an_accepted_advisory_that_is_not_a_ghsa_id(bare):
+    with pytest.raises(connect.ConnectError, match="is not a GHSA id"):
+        _up(bare, install_openshell=True, accept_advisories=[*ACCEPTED, "CVE-2026-0001"])
+    assert bare.calls == [] and bare.posts == []
+
+
+def test_the_cli_passes_accepted_advisories_to_up(monkeypatch, capsys):
+    from artzain import cli
+
+    seen = []
+    monkeypatch.setattr(connect, "up", lambda host, **kw: seen.append(kw) or {})
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    cli.main(["connect", "openshell", "up", "--install-openshell",
+              "--accept-openshell-advisory", "ghsa-g344-x5pr-jph6",
+              "--accept-openshell-advisory", "GHSA-3wpq-8cfx-pc7f"])
+    cli.main(["connect", "openshell", "up"])
+    assert [kw["accept_advisories"] for kw in seen] == [ACCEPTED, ()]
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["connect", "openshell", "up", "--accept-openshell-advisory", "not-an-id"])
+    assert exited.value.code == 2
+    assert "is not a GHSA id" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -1456,7 +1553,7 @@ def test_the_sidecar_is_asked_on_loopback_and_never_through_a_proxy(monkeypatch)
     for name in ("HTTP_PROXY", "http_proxy"):
         monkeypatch.setenv(name, "http://127.0.0.1:9")  # nothing listens there
     server = ThreadingHTTPServer(("127.0.0.1", 0), Sidecar)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
         port = server.server_address[1]
@@ -1486,7 +1583,7 @@ def test_a_port_that_answers_but_not_as_the_sidecar_is_not_healthy(answer):
             self.wfile.write(raw)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Other)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
         assert connect._healthy(server.server_address[1]) is False
@@ -1880,7 +1977,7 @@ def test_the_engine_is_asked_for_its_health_and_its_time(monkeypatch):
     for name in ("HTTP_PROXY", "http_proxy"):
         monkeypatch.setenv(name, "http://127.0.0.1:9")  # not the sidecar's proxy setting
     server = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
         status, headers = connect._get_engine(f"http://127.0.0.1:{server.server_address[1]}/health")
@@ -1938,7 +2035,8 @@ def test_the_command_takes_the_token_from_the_environment_only(monkeypatch):
               "--engine", "https://engine.example", "--proxy", "env", "--port", "8090"])
     assert seen == {"token": TOKEN, "digest": DIGEST, "engine": "https://engine.example",
                     "proxy": "env", "ca_bundle": "", "port": 8090,
-                    "install_openshell": False, "sidecar_image": "", "ask": None}
+                    "install_openshell": False, "accept_advisories": (), "sidecar_image": "",
+                    "ask": None}
     with pytest.raises(SystemExit):
         cli.main(["connect", "openshell", "up", "--token", TOKEN])
 
@@ -2168,7 +2266,7 @@ def test_the_sidecars_reports_are_asked_with_its_token(monkeypatch):
             self.wfile.write(raw)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Sidecar)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
         port = server.server_address[1]
