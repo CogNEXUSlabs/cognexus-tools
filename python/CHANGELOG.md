@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.6.80
+
+### Changed
+
+- **`artzain local up` starts the installed release and never changes
+  it.** A start re-pinned the engine to the channel's current release each
+  time, with no backup, so a restart could be an upgrade nobody asked for.
+  Now the first `up` installs the channel's release, and every later `up`
+  renders the release recorded in `pins.json` and starts it. It needs no
+  network. When the channel has a newer release it prints `A newer release
+  is available: <version>. Run: artzain local upgrade`
+  (`ARTZAIN_NO_UPDATE_CHECK=1` turns the line off). `up --manifest` for
+  another release on an installed workspace is refused and names
+  `artzain local upgrade`. A `pins.json` that cannot be read is rebuilt
+  from the digests in `compose.yaml`.
+- **`artzain local upgrade` can be previewed, asks once, and can be run
+  again.** `--check` prints the installed and the available release, the
+  notes link, the database's size against free disk and any step to do by
+  hand, and changes nothing (`--json` for scripts). The upgrade runs a
+  preflight (the doctor's checks, the stack is running, free disk for the
+  backup, the release's `min_cli`, the registry answers), asks `Upgrade
+  from A to B? [y/N]` (`--yes` skips it, and a run with no terminal needs
+  it), takes a backup, records the upgrade as pending, starts the new
+  images, waits until the engine is healthy, and only then records the new
+  release. A run that stops midway is resumed by running `upgrade` again,
+  with no second backup. An older release is refused. A release that
+  declares `min_from` or `min_cli` is held to them, and when the engine
+  reports a `schema` state the upgrade waits for `ready`.
+- **`artzain local backup`, `restore` and `rollback`.** A backup is one
+  private archive in `~/.cognexus/backups/`: the database dump, the audit
+  signing keys, `.env` and `pins.json`. The backup an upgrade takes is the
+  same archive (`pre-upgrade-<time>.tar`), where it used to be a database
+  dump alone. `restore <archive>` loads the database and the keys beside
+  the live ones and replaces the install only when both are in; it asks
+  for the install id and refuses another install's archive without
+  `--force`. `rollback` returns to the release before the last upgrade
+  from that upgrade's backup, and keeps the install as it is now in
+  `pre-rollback-<time>.tar` first. `backup --prune` keeps the newest five
+  archives taken by upgrades and every one made by hand. `status` shows
+  the backup folder's size, and `down --purge` at a terminal offers a
+  backup first.
+- **`artzain local doctor` checks more, and warns about the network.**
+  New required checks: the memory Docker has (2 GB), Docker Engine 20.10
+  and Compose 2.0 or later, free disk where Docker keeps its data, a
+  database volume without its `.env`, and a lock left by a run that was
+  killed, which is cleared. `doctor` on its own also checks that the
+  channel and the image registry answer, that the clock agrees with the
+  registry's, that this CLI can install the channel's release, and on
+  Windows that Docker uses WSL 2. Those warn and never fail, so a start
+  works offline. `--port` checks another port and `--json` prints the
+  checks.
+- **`artzain local logs` and `artzain local restart`.** `logs [engine |
+  dashboard | database]` shows the stack's logs (`--follow`, `--since`),
+  and `restart` restarts the stack and waits for healthy. The health
+  timeout names `artzain local logs engine`.
+- **`artzain --version`** prints the installed version.
+- **Image pulls show their progress.** `up` and `upgrade` let Compose
+  write to the terminal, where a first pull of about a gigabyte showed
+  nothing until it ended.
+
+### Fixed
+
+- **A start no longer writes new secrets over a database it cannot
+  open.** With the database volume present and `.env` gone, `up` made a
+  new password and the engine then failed to connect, with no hint why.
+  It now stops and names the two ways on: `artzain local restore
+  <archive>`, or `artzain local down --purge` to start empty.
+- **`artzain local up` right after `artzain local down` no longer stops
+  on "port 8080 available".** A port whose listener has just stopped
+  refuses a plain bind for about a minute with nothing listening, and
+  the check read that as a port in use. When the bind is refused it now
+  asks whether anything answers on the port.
+- **`artzain local down --purge` removes a database whose workspace is
+  gone.** With the workspace folder deleted and the volumes still in
+  Docker, purge answered "Nothing installed" and the database stayed. With
+  `compose.yaml` there and `.env` gone, it failed on the missing file. It
+  now removes the leftover volumes after the typed confirmation.
+- **The OpenShell sidecar names a new sandbox by its uuid when the
+  sandbox's first update overtakes its create.** A supervisor reports the
+  policy it found in its image as an update of its own, and a gateway can
+  send that update before it has sent the create's answer, which is where
+  the sidecar learned the uuid. The update was still decided, but as
+  `name:<workspace>/<name>`: its projection was never reported, and drift
+  detection did not check that sandbox until a later policy update. The
+  sidecar now reads the uuid the gateway authenticated the supervisor as,
+  which comes with the call. No decision waits, and none is skipped. An
+  operator's update still resolves the name from the create.
+- **The policy hash of such an update reaches the inventory.** The sidecar
+  dropped the hash of a sandbox it did not know yet. It now keeps it until
+  the create answers, so the inventory and the projection agree.
+
 ## 0.6.79
 
 ### Changed

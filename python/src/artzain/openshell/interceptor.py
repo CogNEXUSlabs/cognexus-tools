@@ -41,7 +41,9 @@ a token. The only state is an :class:`OperationLedger`, in memory.
   writes a setting and no policy is decided as ``openshell_setting_change``.
 * A sandbox is named by its uuid. The gateway's update and delete calls
   carry the sandbox's name and workspace, so the ledger remembers the uuid a
-  create returned. A name it cannot resolve is decided as
+  create returned. A sandbox's own supervisor is named by the uuid the
+  gateway authenticated it as: its first ``UpdateConfig`` can be decided
+  before the create has answered. A name it cannot resolve is decided as
   ``name:<workspace>/<name>``. An allowed delete forgets the name.
 
 Pinned to OpenShell v0.1.11 (from v0.1.9 in artzain 0.6.73; from v0.1.2 in
@@ -429,11 +431,29 @@ def _setting_facts(body: Mapping[str, Any]) -> Dict[str, Any]:
     return facts
 
 
+def _calling_sandbox(request: Mapping[str, Any], method: str) -> str:
+    """The uuid of the sandbox whose own supervisor sent this ``UpdateConfig``.
+
+    The gateway fills ``principal`` from the credential it verified, and for
+    a supervisor that is ``kind: sandbox`` with the ``sandbox_id`` the
+    credential is bound to. It commits such an update only when the sandbox
+    the request names is that one, so the uuid is the named sandbox's own.
+    Any other caller, and any other method, names no sandbox this way.
+    """
+    principal = request.get("principal")
+    if method != "UpdateConfig" or not isinstance(principal, Mapping):
+        return ""
+    if principal.get("kind") != "sandbox":
+        return ""
+    return _text(principal.get("sandbox_id"))
+
+
 def _sandbox(request: Mapping[str, Any], method: str, body: Mapping[str, Any],
              ledger: Optional[OperationLedger]) -> Tuple[str, str, str, str]:
     """``(target segment, uuid, name, workspace)`` for the sandbox an operation names.
 
-    The uuid is the one a create returned. A name the ledger cannot resolve is
+    The uuid is the calling supervisor's own (:func:`_calling_sandbox`), or
+    the one a create returned. A name neither resolves is
     ``name:<workspace>/<name>``; an operation that names nothing is ``pending``.
     """
     workspace = _workspace(body)
@@ -446,8 +466,8 @@ def _sandbox(request: Mapping[str, Any], method: str, body: Mapping[str, Any],
         return explicit, explicit, name, workspace
     if not name:
         return "pending", "", "", workspace
-    known = ""
-    if ledger is not None and method != "CreateSandbox":
+    known = _calling_sandbox(request, method)
+    if not known and ledger is not None and method != "CreateSandbox":
         known = ledger.sandbox_id(workspace, name)
     if known:
         return known, known, name, workspace

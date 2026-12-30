@@ -199,6 +199,49 @@ def test_a_hash_is_kept_only_for_a_sandbox_the_ledger_knows():
     assert ledger.policy_hash(SANDBOX_ID) == POLICY_HASH
 
 
+def test_a_hash_that_arrives_before_its_create_waits_for_it(state):
+    ledger = GatewayLedger(state_path=state, gateway_id="gw-a")
+    ledger.note_policy_hash(SANDBOX_ID, "an-earlier-hash")
+    ledger.note_policy_hash(SANDBOX_ID, POLICY_HASH)
+    assert ledger.sandboxes() == [] and ledger.policy_hash(SANDBOX_ID) == ""
+    assert ledger.revision == 0 and not os.path.exists(state)
+    ledger.learn_sandbox("default", "s1", SANDBOX_ID)
+    assert ledger.policy_hash(SANDBOX_ID) == POLICY_HASH and ledger.revision == 1
+    assert GatewayLedger(state_path=state, gateway_id="gw-a").sandboxes() == ledger.sandboxes()
+
+
+@pytest.mark.parametrize("listed", [
+    lambda ledger: ledger.replace_workspace("default", [("s1", SANDBOX_ID)]),
+    lambda ledger: ledger.replace_all([("default", "s1", SANDBOX_ID)]),
+])
+def test_a_listing_that_shows_the_sandbox_first_takes_the_waiting_hash(listed):
+    ledger = GatewayLedger(gateway_id="gw-a")
+    ledger.note_policy_hash(SANDBOX_ID, POLICY_HASH)
+    listed(ledger)
+    assert ledger.policy_hash(SANDBOX_ID) == POLICY_HASH
+
+
+def test_a_waiting_hash_never_replaces_a_later_one_and_is_used_once():
+    ledger = GatewayLedger(gateway_id="gw-a")
+    ledger.note_policy_hash(SANDBOX_ID, "an-earlier-hash")
+    ledger.learn_sandbox("default", "s1", SANDBOX_ID)
+    ledger.note_policy_hash(SANDBOX_ID, POLICY_HASH)
+    ledger.learn_sandbox("default", "s2", OTHER_ID)
+    assert ledger.policy_hash(SANDBOX_ID) == POLICY_HASH
+    ledger.forget_sandbox("default", "s1")
+    ledger.learn_sandbox("default", "s1", SANDBOX_ID)
+    assert ledger.policy_hash(SANDBOX_ID) == ""
+
+
+def test_the_waiting_hashes_are_bounded():
+    ledger = GatewayLedger(gateway_id="gw-a", max_early_hashes=2)
+    for n in range(4):
+        ledger.note_policy_hash(f"id{n}", f"hash{n}")
+    for n in range(4):
+        ledger.learn_sandbox("default", f"s{n}", f"id{n}")
+    assert [ledger.policy_hash(f"id{n}") for n in range(4)] == ["", "", "hash2", "hash3"]
+
+
 def test_the_state_file_holds_names_ids_and_hashes_and_nothing_else(state):
     ledger = GatewayLedger(state_path=state, gateway_id="gw-a")
     ledger.learn_sandbox("default", "s1", SANDBOX_ID)

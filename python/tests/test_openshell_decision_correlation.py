@@ -381,3 +381,87 @@ def test_a_failed_report_still_allows(monkeypatch):
     sidecar.handle_evaluate(_call("modify_operation", UPDATE), decide=engine)
     out = sidecar.handle_evaluate(_call("post_commit", _committed_update()), decide=engine)
     assert out["allowed"] is True
+
+
+# ---------------------------------------------------------------------------
+# A supervisor's first update can overtake its sandbox's create
+# ---------------------------------------------------------------------------
+
+#: What the gateway says of a sandbox's own supervisor: the uuid its
+#: credential is bound to (``gateway_principal_fields`` in OpenShell v0.1.11).
+SUPERVISOR = {"kind": "sandbox", "sandbox_id": SANDBOX_ID, "source": "bootstrap_jwt",
+              "trust_domain": "openshell"}
+#: The policy a supervisor found in its image, as it reports it.
+SYNC = {"policy": {"version": 1.0}, "sandbox": "s1", "workspaceScope": {"workspace": "default"}}
+
+
+def _from(principal, phase, body, method="UpdateConfig"):
+    return {**_call(phase, body, method), "principal": dict(principal)}
+
+
+def test_a_first_update_that_overtakes_its_create_keeps_its_projection(reports):
+    """The order a gateway produced on 29 Dec 2026: the supervisor's update is
+    decided and committed while the create's answer is still on its way. The
+    update was decided by name, so its projection was never reported."""
+    engine = _Engine()
+    sidecar.handle_evaluate(_call("modify_operation", CREATE, "CreateSandbox"), decide=engine)
+    engine.decision_id = "01JABCDEFGHJKMNPQRSTVWXYZ1"
+    modified = sidecar.handle_evaluate(_from(SUPERVISOR, "modify_operation", SYNC), decide=engine)
+    sidecar.handle_evaluate(
+        _from(SUPERVISOR, "validate", _as_validated(SYNC, modified["patches"])), decide=engine)
+    sidecar.handle_evaluate(
+        _from(SUPERVISOR, "post_commit", _committed_update(engine.decision_id)), decide=engine)
+    # The create has not answered: no name is known, and none is listed.
+    assert sidecar._LEDGER.sandboxes() == []
+    sidecar.handle_evaluate(_call("post_commit", CREATED, "CreateSandbox"), decide=engine)
+
+    assert [r["target"] for r in engine.requests] == [
+        "openshell:gw-a:name:default/s1", f"openshell:gw-a:{SANDBOX_ID}"]
+    assert f'"sandbox_id": "{SANDBOX_ID}"' in engine.requests[1]["payload"]
+    assert reports == [{"sandbox_id": SANDBOX_ID, "policy_hash": POLICY_HASH,
+                        "decision_id": engine.decision_id, "method": "UpdateConfig"}]
+    # The inventory holds the hash the projection does. Without it the engine
+    # would read a projected sandbox with no hash as drift.
+    assert sidecar._LEDGER.sandboxes() == [
+        {"workspace": "default", "name": "s1", "id": SANDBOX_ID,
+         "effective_policy_hash": POLICY_HASH}]
+
+
+@pytest.mark.parametrize("outcome", ["deny", "review"])
+def test_an_update_that_overtakes_its_create_is_still_decided(outcome):
+    out = sidecar.handle_evaluate(_from(SUPERVISOR, "modify_operation", SYNC),
+                                  decide=_Engine(outcome))
+    assert out["allowed"] is False and out["patches"] == []
+
+
+def test_a_supervisor_is_its_own_sandbox_whatever_the_name_was_before(ledger):
+    # The name's earlier sandbox is still remembered; the caller is the new one.
+    ledger.learn_sandbox("default", "s1", "an-older-sandbox-of-this-name")
+    engine = _Engine()
+    osi.evaluate(_from(SUPERVISOR, "modify_operation", SYNC), decide=engine, ledger=ledger)
+    assert engine.requests[0]["target"] == f"openshell:gw-a:{SANDBOX_ID}"
+    assert ledger.sandbox_id("default", "s1") == "an-older-sandbox-of-this-name"
+
+
+@pytest.mark.parametrize("principal", [
+    {},
+    {"kind": "user", "subject": "u-1", "sandbox_id": SANDBOX_ID},
+    {"kind": "supervisor", "subject": "host", "sandbox_id": SANDBOX_ID},
+    {"kind": "sandbox"},
+    {"kind": "sandbox", "sandbox_id": "  "},
+    {"kind": "sandbox", "sandbox_id": 7},
+])
+def test_only_a_sandbox_caller_names_its_sandbox(ledger, principal):
+    engine = _Engine()
+    osi.evaluate(_from(principal, "modify_operation", SYNC), decide=engine, ledger=ledger)
+    assert engine.requests[0]["target"] == "openshell:gw-a:name:default/s1"
+
+
+def test_a_sandbox_caller_does_not_name_the_target_of_another_write(ledger):
+    # The gateway binds the caller to the named sandbox on ``UpdateConfig``.
+    engine = _Engine()
+    osi.evaluate(_from(SUPERVISOR, "modify_operation", CREATE, "CreateSandbox"),
+                 decide=engine, ledger=ledger)
+    osi.evaluate(_from(SUPERVISOR, "validate", {"name": "s1"}, "DeleteSandbox"),
+                 decide=engine, ledger=ledger)
+    assert [r["target"] for r in engine.requests] == ["openshell:gw-a:name:default/s1"] * 2

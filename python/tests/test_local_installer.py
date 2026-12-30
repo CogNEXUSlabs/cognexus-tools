@@ -7,7 +7,6 @@ docker CLI is present (it parses without a daemon).
 
 from __future__ import annotations
 
-import gzip
 import io
 import json
 import shutil
@@ -42,19 +41,6 @@ def _manifest(**over):
     }
     base.update(over)
     return base
-
-
-class _FakeDumpProc:
-    """A Popen stand-in emitting raw bytes — including ones no text codec
-    survives, which is the point of the binary-dump contract."""
-
-    def __init__(self, payload: bytes, returncode: int = 0):
-        self.stdout = io.BytesIO(payload)
-        self.stderr = io.BytesIO(b"" if returncode == 0 else b"pg down")
-        self._rc = returncode
-
-    def wait(self, timeout=None):
-        return self._rc
 
 
 # ---------------------------------------------------------------------------
@@ -328,70 +314,20 @@ def test_doctor_output_is_ascii_safe():
 # ---------------------------------------------------------------------------
 # Upgrade ordering — the dump comes first, and its failure aborts
 # ---------------------------------------------------------------------------
+#
+# These three cases live in test_local_upgrade.py and test_local_backup.py
+# since the pre-upgrade dump became a backup archive:
+#   the dump runs before the stack changes, and is byte-exact
+#       -> test_an_upgrade_records_where_it_came_from,
+#          test_a_backup_holds_the_database_the_keys_and_the_settings
+#   a failed dump aborts, changes nothing and leaves no file
+#       -> test_upgrade_aborts_without_a_backup
+#   the same release is nothing to do
+#       -> test_the_same_release_is_nothing_to_do
 
 
 def _prime_installed():
     local.ensure_workspace(_manifest())
-
-
-def test_upgrade_dumps_before_repinning(_workspace, monkeypatch, tmp_path):
-    _prime_installed()
-    order: list[str] = []
-    payload = ("-- PostgreSQL database dump\n".encode() * 64) + b"\x81\xff caf\xc3\xa9\n"
-
-    def fake_popen(cmd, stdout=None, stderr=None):
-        order.append("dump")
-        return _FakeDumpProc(payload)
-
-    def fake_compose(args, check=True, timeout=900):
-        order.append("compose:" + args[0])
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(local.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(local, "_compose", fake_compose)
-    monkeypatch.setattr(local, "wait_healthy",
-                        lambda log=None: order.append("healthy") or {"status": "healthy"})
-    newer = _manifest(version="2026.09.01-abc1234")
-    manifest_file = tmp_path / "next.json"
-    manifest_file.write_text(json.dumps(newer), encoding="utf-8")
-
-    local.run_upgrade(str(manifest_file), out=io.StringIO())
-
-    assert order[0] == "dump", "the dump must run before anything changes"
-    assert "compose:up" in order
-    dumps = list(local.backups_dir().glob("pre-upgrade-*.sql.gz"))
-    assert len(dumps) == 1
-    with gzip.open(dumps[0], "rb") as fh:
-        assert fh.read() == payload, "byte-exact — no text-mode decode may touch it"
-
-
-def test_upgrade_aborts_without_a_dump(_workspace, monkeypatch, tmp_path):
-    _prime_installed()
-    compose_calls: list[str] = []
-    monkeypatch.setattr(local.subprocess, "Popen",
-                        lambda cmd, stdout=None, stderr=None: _FakeDumpProc(b"", returncode=1))
-    monkeypatch.setattr(local, "_compose",
-                        lambda args, check=True, timeout=900: compose_calls.append(args[0])
-                        or SimpleNamespace(returncode=0, stdout="", stderr=""))
-    newer = _manifest(version="2026.09.01-abc1234")
-    manifest_file = tmp_path / "next.json"
-    manifest_file.write_text(json.dumps(newer), encoding="utf-8")
-
-    with pytest.raises(local.LocalError, match="refusing to upgrade"):
-        local.run_upgrade(str(manifest_file), out=io.StringIO())
-    assert compose_calls == [], "nothing may change after a failed dump"
-    assert local.applied_pins()["version"] == "2026.08.25-e7faeee"
-    assert not list(local.backups_dir().glob("pre-upgrade-*.sql.gz")), \
-        "a failed dump must not leave a bogus backup behind"
-
-
-def test_upgrade_is_a_noop_on_the_same_version(_workspace, monkeypatch, tmp_path, capsys):
-    _prime_installed()
-    monkeypatch.setattr(local, "_compose", lambda *a, **k: pytest.fail("no compose call expected"))
-    manifest_file = tmp_path / "same.json"
-    manifest_file.write_text(json.dumps(_manifest()), encoding="utf-8")
-    local.run_upgrade(str(manifest_file))
-    assert "nothing to do" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

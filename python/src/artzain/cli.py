@@ -2286,10 +2286,10 @@ def cmd_local_up(args: argparse.Namespace) -> None:
                open_browser=not args.no_browser, port=args.port)
 
 
-def cmd_local_doctor(_args: argparse.Namespace) -> None:
+def cmd_local_doctor(args: argparse.Namespace) -> None:
     from artzain import local
 
-    if not local.run_doctor():
+    if not local.run_doctor(port=args.port, network=True, as_json=args.json):
         raise SystemExit(1)
 
 
@@ -2302,20 +2302,59 @@ def cmd_local_status(args: argparse.Namespace) -> None:
 def cmd_local_upgrade(args: argparse.Namespace) -> None:
     from artzain import local
 
-    _local_run(local.run_upgrade, args.manifest)
+    if not (args.check or args.yes or sys.stdin.isatty()):
+        # No one is there to answer the question, and a guess is not a yes.
+        print("`artzain local upgrade` asks before it starts. Add --yes to "
+              "upgrade without the question, or --check to see what it "
+              "would do.", file=sys.stderr)
+        raise SystemExit(1)
+    _local_run(local.run_upgrade, args.manifest, check=args.check,
+               as_json=args.json, yes=args.yes)
+
+
+def cmd_local_backup(args: argparse.Namespace) -> None:
+    from artzain import local
+
+    _local_run(local.run_backup, prune=args.prune)
+
+
+def cmd_local_restore(args: argparse.Namespace) -> None:
+    from artzain import local
+
+    _local_run(local.run_restore, args.archive, force=args.force)
+
+
+def cmd_local_rollback(_args: argparse.Namespace) -> None:
+    from artzain import local
+
+    _local_run(local.run_rollback)
+
+
+def cmd_local_logs(args: argparse.Namespace) -> None:
+    from artzain import local
+
+    _local_run(local.run_logs, args.service, follow=args.follow,
+               since=args.since)
+
+
+def cmd_local_restart(_args: argparse.Namespace) -> None:
+    from artzain import local
+
+    _local_run(local.run_restart)
 
 
 def cmd_local_down(args: argparse.Namespace) -> None:
     from artzain import local
 
-    _local_run(local.run_down, args.purge)
+    # The backup offer is a question; a piped answer is the install id.
+    _local_run(local.run_down, args.purge, offer_backup=sys.stdin.isatty())
 
 
 def cmd_local_reset(_args: argparse.Namespace) -> None:
     """The dirty-reinstall path the generated .env references by name."""
     from artzain import local
 
-    _local_run(local.run_down, True)
+    _local_run(local.run_down, True, offer_backup=sys.stdin.isatty())
 
 
 def cmd_local_create_admin(args: argparse.Namespace) -> None:
@@ -2885,7 +2924,7 @@ def _add_local_parser(sub: argparse._SubParsersAction) -> None:
     p_local = sub.add_parser(
         "local",
         help="Run ArtzAIn in your own boundary: up, doctor, status, "
-             "upgrade, down.",
+             "upgrade, backup, restore, rollback, logs, down.",
         description=(
             "The self-serve installer. `artzain local up` renders a compose\n"
             "workspace in ~/.cognexus (images pinned by digest from the\n"
@@ -2906,7 +2945,9 @@ def _add_local_parser(sub: argparse._SubParsersAction) -> None:
                  f"COGNEXUS_CHANNEL_MANIFEST, else {_manifest_default}).")
 
     lu = local_sub.add_parser(
-        "up", help="Install/start the stack and open the first-run page.")
+        "up", help="Install on the first run; after that, start the "
+                   "installed release. Never changes the release: "
+                   "`upgrade` does.")
     _manifest_flag(lu)
     lu.add_argument("--no-browser", action="store_true",
                     help="Print the URL instead of opening a browser.")
@@ -2916,7 +2957,13 @@ def _add_local_parser(sub: argparse._SubParsersAction) -> None:
     lu.set_defaults(func=cmd_local_up)
 
     ld = local_sub.add_parser(
-        "doctor", help="Preflight checks; each failure names its fix.")
+        "doctor", help="Preflight checks; each failure names its fix. "
+                       "Checks that need the network only warn.")
+    ld.add_argument("--port", type=int, default=None, metavar="PORT",
+                    help="Check this dashboard port instead of the stored "
+                         "one.")
+    ld.add_argument("--json", action="store_true",
+                    help="Print the checks as JSON.")
     ld.set_defaults(func=cmd_local_doctor)
 
     ls = local_sub.add_parser(
@@ -2925,10 +2972,57 @@ def _add_local_parser(sub: argparse._SubParsersAction) -> None:
     ls.set_defaults(func=cmd_local_status)
 
     lg = local_sub.add_parser(
-        "upgrade", help="Dump the database, then re-pin to the channel's "
-                        "current release.")
+        "upgrade", help="Move to the channel's current release: a backup "
+                        "first, then the new images. The only command "
+                        "that changes the release.")
     _manifest_flag(lg)
+    lg.add_argument("--check", action="store_true",
+                    help="Print what the upgrade would do and change "
+                         "nothing.")
+    lg.add_argument("--json", action="store_true",
+                    help="With --check: print the plan as JSON.")
+    lg.add_argument("--yes", "-y", action="store_true",
+                    help="Upgrade without the question (for scripts).")
     lg.set_defaults(func=cmd_local_upgrade)
+
+    lb = local_sub.add_parser(
+        "backup", help="Write one private archive: the database, the audit "
+                       "signing keys and the settings.")
+    lb.add_argument("--prune", action="store_true",
+                    help="Take no backup; remove all but the newest five "
+                         "taken by upgrades. Backups made by hand stay.")
+    lb.set_defaults(func=cmd_local_backup)
+
+    lx = local_sub.add_parser(
+        "restore", help="Put a backup archive back: database, audit "
+                        "signing keys and settings (asks for confirmation).")
+    lx.add_argument("archive", help="A file written by `artzain local "
+                                    "backup` or by an upgrade.")
+    lx.add_argument("--force", action="store_true",
+                    help="Restore a backup that another install made.")
+    lx.set_defaults(func=cmd_local_restore)
+
+    lk = local_sub.add_parser(
+        "rollback", help="Return to the release before the last upgrade "
+                         "(asks for confirmation).")
+    lk.set_defaults(func=cmd_local_rollback)
+
+    ll = local_sub.add_parser(
+        "logs", help="Show the stack's logs: all services, or one of "
+                     "engine, dashboard, database.")
+    ll.add_argument("service", nargs="?", default=None,
+                    help="engine, dashboard or database (default: all).")
+    ll.add_argument("--follow", "-f", action="store_true",
+                    help="Keep printing new lines until you stop it.")
+    ll.add_argument("--since", default=None, metavar="TIME",
+                    help="Only lines since a time or an age, such as 10m "
+                         "or 2027-01-12T14:00:00.")
+    ll.set_defaults(func=cmd_local_logs)
+
+    lt = local_sub.add_parser(
+        "restart", help="Restart the installed release and wait for it to "
+                        "be healthy.")
+    lt.set_defaults(func=cmd_local_restart)
 
     lo = local_sub.add_parser(
         "down", help="Stop the stack (data stays). --purge destroys it.")
@@ -3219,6 +3313,11 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="artzain",
         description="ArtzAIn LLM safety SDK — prompt defence, guards, kill switch, audit.",
     )
+    from artzain import __version__ as _version
+
+    parser.add_argument("--version", action="version",
+                        version=f"artzain {_version}",
+                        help="Print this CLI's version and exit.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     _add_getting_started_parsers(sub)
