@@ -749,11 +749,14 @@ def test_the_senders_connection_is_http_or_https_only() -> None:
 #: Functions that call ``urlopen`` and may: none sends a key or a token. The
 #: release manifest is public, and its host may redirect to a download; the
 #: local engine's health check and sign-in send a password only in the body,
-#: which urllib does not send on to a redirect.
+#: which urllib does not send on to a redirect. The registry probe asks an
+#: image registry's ``/v2/`` whether it answers, with a user agent and
+#: nothing else.
 _URLOPEN_ALLOWED = {
     ("local.py", "load_manifest"),
     ("local.py", "_get_json"),
     ("local.py", "_api_post"),
+    ("local.py", "_registry_probe"),
 }
 
 

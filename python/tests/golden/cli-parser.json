@@ -12,7 +12,8 @@
    "command"
   ],
   [
-   "help"
+   "help",
+   "version"
   ]
  ],
  "actions": [
@@ -29,6 +30,21 @@
    "type": null,
    "required": false,
    "help": "show this help message and exit",
+   "metavar": null,
+   "choices": null
+  },
+  {
+   "kind": "_VersionAction",
+   "option_strings": [
+    "--version"
+   ],
+   "dest": "version",
+   "nargs": 0,
+   "const": null,
+   "default": "==SUPPRESS==",
+   "type": null,
+   "required": false,
+   "help": "Print this CLI's version and exit.",
    "metavar": null,
    "choices": null
   },
@@ -3047,7 +3063,7 @@
     },
     {
      "name": "local",
-     "help": "Run ArtzAIn in your own boundary: up, doctor, status, upgrade, down.",
+     "help": "Run ArtzAIn in your own boundary: up, doctor, status, upgrade, backup, restore, rollback, logs, down.",
      "parser": {
       "prog": "artzain local",
       "usage": null,
@@ -3096,7 +3112,7 @@
         "commands": [
          {
           "name": "up",
-          "help": "Install/start the stack and open the first-run page.",
+          "help": "Install on the first run; after that, start the installed release. Never changes the release: `upgrade` does.",
           "parser": {
            "prog": "artzain local up",
            "usage": null,
@@ -3184,7 +3200,7 @@
          },
          {
           "name": "doctor",
-          "help": "Preflight checks; each failure names its fix.",
+          "help": "Preflight checks; each failure names its fix. Checks that need the network only warn.",
           "parser": {
            "prog": "artzain local doctor",
            "usage": null,
@@ -3199,7 +3215,9 @@
            "groups": [
             [],
             [
-             "help"
+             "help",
+             "port",
+             "json"
             ]
            ],
            "actions": [
@@ -3216,6 +3234,36 @@
              "type": null,
              "required": false,
              "help": "show this help message and exit",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [
+              "--port"
+             ],
+             "dest": "port",
+             "nargs": null,
+             "const": null,
+             "default": null,
+             "type": "<int>",
+             "required": false,
+             "help": "Check this dashboard port instead of the stored one.",
+             "metavar": "PORT",
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--json"
+             ],
+             "dest": "json",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Print the checks as JSON.",
              "metavar": null,
              "choices": null
             }
@@ -3280,7 +3328,7 @@
          },
          {
           "name": "upgrade",
-          "help": "Dump the database, then re-pin to the channel's current release.",
+          "help": "Move to the channel's current release: a backup first, then the new images. The only command that changes the release.",
           "parser": {
            "prog": "artzain local upgrade",
            "usage": null,
@@ -3296,7 +3344,10 @@
             [],
             [
              "help",
-             "manifest"
+             "manifest",
+             "check",
+             "json",
+             "yes"
             ]
            ],
            "actions": [
@@ -3329,6 +3380,347 @@
              "required": false,
              "help": "Stable-channel manifest (default: COGNEXUS_CHANNEL_MANIFEST, else https://cognexuslabs.ai/downloads/stable.json).",
              "metavar": "URL_OR_FILE",
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--check"
+             ],
+             "dest": "check",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Print what the upgrade would do and change nothing.",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--json"
+             ],
+             "dest": "json",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "With --check: print the plan as JSON.",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--yes",
+              "-y"
+             ],
+             "dest": "yes",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Upgrade without the question (for scripts).",
+             "metavar": null,
+             "choices": null
+            }
+           ]
+          }
+         },
+         {
+          "name": "backup",
+          "help": "Write one private archive: the database, the audit signing keys and the settings.",
+          "parser": {
+           "prog": "artzain local backup",
+           "usage": null,
+           "description": null,
+           "epilog": null,
+           "formatter_class": "HelpFormatter",
+           "add_help": true,
+           "allow_abbrev": true,
+           "defaults": {
+            "func": "<cmd_local_backup>"
+           },
+           "groups": [
+            [],
+            [
+             "help",
+             "prune"
+            ]
+           ],
+           "actions": [
+            {
+             "kind": "_HelpAction",
+             "option_strings": [
+              "-h",
+              "--help"
+             ],
+             "dest": "help",
+             "nargs": 0,
+             "const": null,
+             "default": "==SUPPRESS==",
+             "type": null,
+             "required": false,
+             "help": "show this help message and exit",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--prune"
+             ],
+             "dest": "prune",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Take no backup; remove all but the newest five taken by upgrades. Backups made by hand stay.",
+             "metavar": null,
+             "choices": null
+            }
+           ]
+          }
+         },
+         {
+          "name": "restore",
+          "help": "Put a backup archive back: database, audit signing keys and settings (asks for confirmation).",
+          "parser": {
+           "prog": "artzain local restore",
+           "usage": null,
+           "description": null,
+           "epilog": null,
+           "formatter_class": "HelpFormatter",
+           "add_help": true,
+           "allow_abbrev": true,
+           "defaults": {
+            "func": "<cmd_local_restore>"
+           },
+           "groups": [
+            [
+             "archive"
+            ],
+            [
+             "help",
+             "force"
+            ]
+           ],
+           "actions": [
+            {
+             "kind": "_HelpAction",
+             "option_strings": [
+              "-h",
+              "--help"
+             ],
+             "dest": "help",
+             "nargs": 0,
+             "const": null,
+             "default": "==SUPPRESS==",
+             "type": null,
+             "required": false,
+             "help": "show this help message and exit",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [],
+             "dest": "archive",
+             "nargs": null,
+             "const": null,
+             "default": null,
+             "type": null,
+             "required": true,
+             "help": "A file written by `artzain local backup` or by an upgrade.",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--force"
+             ],
+             "dest": "force",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Restore a backup that another install made.",
+             "metavar": null,
+             "choices": null
+            }
+           ]
+          }
+         },
+         {
+          "name": "rollback",
+          "help": "Return to the release before the last upgrade (asks for confirmation).",
+          "parser": {
+           "prog": "artzain local rollback",
+           "usage": null,
+           "description": null,
+           "epilog": null,
+           "formatter_class": "HelpFormatter",
+           "add_help": true,
+           "allow_abbrev": true,
+           "defaults": {
+            "func": "<cmd_local_rollback>"
+           },
+           "groups": [
+            [],
+            [
+             "help"
+            ]
+           ],
+           "actions": [
+            {
+             "kind": "_HelpAction",
+             "option_strings": [
+              "-h",
+              "--help"
+             ],
+             "dest": "help",
+             "nargs": 0,
+             "const": null,
+             "default": "==SUPPRESS==",
+             "type": null,
+             "required": false,
+             "help": "show this help message and exit",
+             "metavar": null,
+             "choices": null
+            }
+           ]
+          }
+         },
+         {
+          "name": "logs",
+          "help": "Show the stack's logs: all services, or one of engine, dashboard, database.",
+          "parser": {
+           "prog": "artzain local logs",
+           "usage": null,
+           "description": null,
+           "epilog": null,
+           "formatter_class": "HelpFormatter",
+           "add_help": true,
+           "allow_abbrev": true,
+           "defaults": {
+            "func": "<cmd_local_logs>"
+           },
+           "groups": [
+            [
+             "service"
+            ],
+            [
+             "help",
+             "follow",
+             "since"
+            ]
+           ],
+           "actions": [
+            {
+             "kind": "_HelpAction",
+             "option_strings": [
+              "-h",
+              "--help"
+             ],
+             "dest": "help",
+             "nargs": 0,
+             "const": null,
+             "default": "==SUPPRESS==",
+             "type": null,
+             "required": false,
+             "help": "show this help message and exit",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [],
+             "dest": "service",
+             "nargs": "?",
+             "const": null,
+             "default": null,
+             "type": null,
+             "required": false,
+             "help": "engine, dashboard or database (default: all).",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreTrueAction",
+             "option_strings": [
+              "--follow",
+              "-f"
+             ],
+             "dest": "follow",
+             "nargs": 0,
+             "const": true,
+             "default": false,
+             "type": null,
+             "required": false,
+             "help": "Keep printing new lines until you stop it.",
+             "metavar": null,
+             "choices": null
+            },
+            {
+             "kind": "_StoreAction",
+             "option_strings": [
+              "--since"
+             ],
+             "dest": "since",
+             "nargs": null,
+             "const": null,
+             "default": null,
+             "type": null,
+             "required": false,
+             "help": "Only lines since a time or an age, such as 10m or 2027-01-12T14:00:00.",
+             "metavar": "TIME",
+             "choices": null
+            }
+           ]
+          }
+         },
+         {
+          "name": "restart",
+          "help": "Restart the installed release and wait for it to be healthy.",
+          "parser": {
+           "prog": "artzain local restart",
+           "usage": null,
+           "description": null,
+           "epilog": null,
+           "formatter_class": "HelpFormatter",
+           "add_help": true,
+           "allow_abbrev": true,
+           "defaults": {
+            "func": "<cmd_local_restart>"
+           },
+           "groups": [
+            [],
+            [
+             "help"
+            ]
+           ],
+           "actions": [
+            {
+             "kind": "_HelpAction",
+             "option_strings": [
+              "-h",
+              "--help"
+             ],
+             "dest": "help",
+             "nargs": 0,
+             "const": null,
+             "default": "==SUPPRESS==",
+             "type": null,
+             "required": false,
+             "help": "show this help message and exit",
+             "metavar": null,
              "choices": null
             }
            ]
@@ -3627,6 +4019,11 @@
          "doctor",
          "status",
          "upgrade",
+         "backup",
+         "restore",
+         "rollback",
+         "logs",
+         "restart",
          "down",
          "reset",
          "create-admin",

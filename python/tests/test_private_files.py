@@ -22,12 +22,15 @@ import io
 import os
 import stat
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
 
 import artzain.events as events
 import artzain.local as local
+
+from ._local_stack import DUMP, Stack  # noqa: TID252
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
@@ -305,25 +308,20 @@ def test_a_workspace_folder_that_is_another_users_is_refused(workspace, monkeypa
     assert not (workspace / ".env").exists()
 
 
-class _FakeDumpProc:
-    def __init__(self, payload: bytes):
-        self.stdout = io.BytesIO(payload)
-        self.stderr = io.BytesIO(b"")
-
-    def wait(self, timeout=None):
-        return 0
-
-
 @posix_only
 def test_a_database_dump_is_private(workspace, monkeypatch, loose_umask):
-    payload = b"-- PostgreSQL database dump\n" * (local._MIN_DUMP_BYTES // 28 + 64)
-    monkeypatch.setattr(local.subprocess, "Popen", lambda cmd, stdout=None, stderr=None: _FakeDumpProc(payload))
-    monkeypatch.setattr(local, "_compose_cmd", lambda args: ["docker", "compose", *args])
-    target = local._predump(out=io.StringIO())
+    """Through 0.6.79 the dump was a file of its own in ``backups/``. It is
+    now a member of the backup archive, which holds the audit signing keys
+    and ``.env`` as well: the archive is what has to be private."""
+    local.ensure_workspace(_manifest())
+    Stack(monkeypatch)
+    target = local.create_backup("pre-upgrade", out=io.StringIO())
     assert _mode(target) == 0o600
     assert _mode(local.backups_dir()) == 0o700
-    with gzip.open(target, "rb") as fh:
-        assert fh.read() == payload
+    assert [p.name for p in local.backups_dir().iterdir()] == [target.name]
+    with tarfile.open(target) as archive:
+        packed = archive.extractfile("database.sql.gz").read()
+    assert gzip.decompress(packed) == DUMP
 
 
 def test_a_stack_file_another_program_holds_up_is_still_written(workspace, artzain_held_replace):

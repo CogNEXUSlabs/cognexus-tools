@@ -15,6 +15,9 @@ private state file, which the next process reads back.
 * It is this gateway's: a file written for another gateway id is not read.
 * A file that cannot be read or written costs the memory across restarts and
   nothing else. The sidecar says so once and carries on.
+* A supervisor's first update can commit before its sandbox's create has
+  answered. The hash it reports waits in memory, unlisted, until a create or
+  a listing shows the sandbox (:meth:`GatewayLedger.note_policy_hash`).
 * ``complete`` records that the view was filled from a full listing of the
   gateway. Until then a snapshot built from this view alone is sent as
   partial: a sandbox created before the sidecar was bound is not in it. A
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -50,11 +54,14 @@ class GatewayLedger(OperationLedger):
     policy hash, and keeps its sandboxes in *state_path* when one is given."""
 
     def __init__(self, *, state_path: Optional[str] = None, gateway_id: str = "",
-                 **kwargs: Any) -> None:
+                 max_early_hashes: int = 256, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._state_path = Path(state_path) if state_path else None
         self._gateway_id = gateway_id
         self._hashes: Dict[str, str] = {}
+        #: Hashes reported for a sandbox not known yet, oldest first.
+        self._early_hashes: "OrderedDict[str, str]" = OrderedDict()
+        self._max_early_hashes = max_early_hashes
         self._complete = False
         self._revision = 0
         self._save_failed = False
@@ -91,7 +98,7 @@ class GatewayLedger(OperationLedger):
             if before != sandbox_id:
                 # A name that is another sandbox now, or one the bound pushed
                 # out, leaves a hash that is nobody's.
-                self._prune_hashes()
+                self._settle_hashes()
                 self._changed()
 
     def forget_sandbox(self, workspace: str, name: str) -> None:
@@ -105,13 +112,22 @@ class GatewayLedger(OperationLedger):
                 self._changed()
 
     def note_policy_hash(self, sandbox_id: str, policy_hash: str) -> None:
-        """Remember the effective hash a committed write reported for a
-        sandbox this ledger knows. An unknown sandbox is not remembered."""
+        """Remember the effective hash a committed write reported.
+
+        The hash of a sandbox this ledger does not know is not listed. It
+        waits for the sandbox, since a supervisor's first update can commit
+        before the create answers: a projection whose sandbox the inventory
+        shows with no hash reads as drift. The oldest waiting hash goes first
+        when there are too many."""
         sandbox_id, policy_hash = _text(sandbox_id), _text(policy_hash)
         if not sandbox_id or not policy_hash:
             return
         with self._lock:
+            self._early_hashes.pop(sandbox_id, None)
             if sandbox_id not in self._sandboxes.values():
+                self._early_hashes[sandbox_id] = policy_hash
+                while len(self._early_hashes) > self._max_early_hashes:
+                    self._early_hashes.popitem(last=False)
                 return
             if self._hashes.get(sandbox_id) != policy_hash:
                 self._hashes[sandbox_id] = policy_hash
@@ -148,7 +164,7 @@ class GatewayLedger(OperationLedger):
                 self._sandboxes[key] = sandbox_id
             while len(self._sandboxes) > self._max_sandboxes:
                 self._sandboxes.popitem(last=False)
-            self._prune_hashes()
+            self._settle_hashes()
             self._changed()
 
     def replace_all(self, listed: Iterable[Tuple[str, str, str]]) -> None:
@@ -167,13 +183,18 @@ class GatewayLedger(OperationLedger):
                 self._sandboxes[key] = sandbox_id
             while len(self._sandboxes) > self._max_sandboxes:
                 self._sandboxes.popitem(last=False)
-            self._prune_hashes()
+            self._settle_hashes()
             self._changed()
 
     # -- the file ----------------------------------------------------------
 
-    def _prune_hashes(self) -> None:
+    def _settle_hashes(self) -> None:
+        """Keep the hashes of the known sandboxes, and no other. A hash that
+        waited for a sandbox now known is that sandbox's, unless a later one
+        is. Called with the lock held, after the sandboxes change."""
         known = set(self._sandboxes.values())
+        for sandbox_id in [key for key in self._early_hashes if key in known]:
+            self._hashes.setdefault(sandbox_id, self._early_hashes.pop(sandbox_id))
         for sandbox_id in [key for key in self._hashes if key not in known]:
             del self._hashes[sandbox_id]
 
@@ -245,7 +266,7 @@ class GatewayLedger(OperationLedger):
                     self._hashes[sandbox_id] = policy_hash
             while len(self._sandboxes) > self._max_sandboxes:
                 self._sandboxes.popitem(last=False)
-            self._prune_hashes()
+            self._settle_hashes()
             self._complete = document.get("complete") is True
 
 
