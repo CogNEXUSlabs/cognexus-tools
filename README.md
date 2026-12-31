@@ -475,10 +475,10 @@ gateway's host, as the user the gateway runs as, with the enroll token and
 configuration digest ArtzAIn issues once the gateway's connect is approved:
 
 ```bash
-curl -fsSLO https://github.com/CogNEXUSlabs/cognexus-tools/releases/download/python-v0.6.61/connect-0.6.61.sh &&
-echo '<the SHA-256 you were shown>  connect-0.6.61.sh' | sha256sum -c - &&
+curl -fsSLO https://github.com/CogNEXUSlabs/cognexus-tools/releases/download/python-v0.6.80/connect-0.6.80.sh &&
+echo '<the SHA-256 you were shown>  connect-0.6.80.sh' | sha256sum -c - &&
 export ARTZAIN_ENROLL_TOKEN='<the token you were given>' &&
-sh connect-0.6.61.sh --config-digest <the digest you were shown>
+sh connect-0.6.80.sh --config-digest <the digest you were shown>
 ```
 
 Keep the `&&`: a failed download or check then stops the run before the
@@ -504,6 +504,7 @@ release whose sidecar passed conformance against that OpenShell release.
 | 0.6.76 | 0.1.12 | 2026-12-11 |
 | 0.6.75 | 0.1.12 | 2026-12-09 |
 | 0.6.74 | 0.1.12 | 2026-12-09 |
+| 0.6.80 | 0.1.11 | 2026-12-31 |
 | 0.6.79 | 0.1.11 | 2026-12-29 |
 | 0.6.78 | 0.1.11 | 2026-12-27 |
 | 0.6.77 | 0.1.11 | 2026-12-13 |
